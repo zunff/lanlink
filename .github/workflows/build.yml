@@ -1,0 +1,58 @@
+name: build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: build (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            artifact: lanlink-windows-x64
+          - os: macos-14
+            artifact: lanlink-macos-arm64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      # Core tests open real loopback TCP sockets; no GUI is needed.
+      - name: Core tests
+        run: cargo test -p lanlink-core
+
+      - name: Build app (release)
+        run: cargo build --release -p lanlink-app
+
+      - name: Package Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item target/release/lanlink.exe dist/LanLink.exe
+          Copy-Item README.md dist/README.md
+          Compress-Archive -Path dist/LanLink.exe, dist/README.md -DestinationPath lanlink-windows-x64.zip -Force
+
+      - name: Package macOS
+        if: runner.os == 'macOS'
+        run: |
+          bash scripts/package-macos.sh
+          ditto -c -k --sequesterRsrc --keepParent dist/LanLink.app lanlink-macos-arm64.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: |
+            lanlink-windows-x64.zip
+            lanlink-macos-arm64.zip
+          if-no-files-found: ignore
+
+  # The universal (Intel + Apple Silicon) macOS build is optional; this project
+  # targets the user's M1 Mac, so the default job above uses macos-14 (arm64).
