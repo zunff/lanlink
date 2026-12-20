@@ -71,7 +71,7 @@ pwsh -ExecutionPolicy Bypass -File scripts\allow-firewall.ps1
 ```
 
 （规则名 `LanLink (Private)`，只对指定 `lanlink.exe` 的专用网络入站放行；卸载：`Remove-NetFirewallRule -DisplayName 'LanLink (Private)'`。）
-CI（`.github/workflows/build.yml`）会在 `windows-latest` 和 `macos-14`（arm64）上运行核心测试、构建并上传产物。
+CI（`.github/workflows/build.yml`）会在 `windows-latest` 和 `macos-15`（arm64）上运行核心测试、构建并上传产物。
 
 ### 第一次配对
 
