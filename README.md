@@ -4,9 +4,9 @@
 **纯 Rust**（egui / eframe + tokio），没有 Electron、Node、WebView 或中心服务器；端到端加密，所有数据只在本机之间流动。
 
 > 当前版本 0.1.0，范围就是「两台个人设备、同一局域网」。Windows 上是主要验证平台；
-> macOS（arm64）分支已做交叉类型检查，第一次在 M1 真机运行如遇问题请带日志反馈。
+> macOS（arm64）已在 CI 的 `macos-15` runner 上编译并打包成功；尚未在 M1 真机运行验证，第一次在真机运行如遇问题请带日志反馈。
 
-仓库：<https://github.com/zunff/lanlink> ・ Windows 可执行文件见 [Releases](https://github.com/zunff/lanlink/releases/latest)。
+仓库：<https://github.com/zunff/lanlink> ・ Windows 与 macOS（Apple Silicon）构建见 [Releases](https://github.com/zunff/lanlink/releases/latest)。
 
 ## 界面预览
 
@@ -56,7 +56,7 @@ cargo build --release -p lanlink-app
 .\target\release\lanlink.exe
 ```
 
-不想自己编译的话，从 [Releases](https://github.com/zunff/lanlink/releases/latest) 下载 `LanLink.exe` 双击运行即可。
+不想自己编译的话，从 [Releases](https://github.com/zunff/lanlink/releases/latest) 下载：Windows 用 `LanLink.exe`（或带 README 的 zip），macOS（Apple Silicon）用 `LanLink-v0.1.0-macos-arm64.zip`。macOS 包是 ad-hoc 签名的 `.app`，首次打开若被 Gatekeeper 拦住请右键「打开」。
 
 ```bash
 # macOS：构建并打包成 dist/LanLink.app
@@ -71,7 +71,7 @@ pwsh -ExecutionPolicy Bypass -File scripts\allow-firewall.ps1
 ```
 
 （规则名 `LanLink (Private)`，只对指定 `lanlink.exe` 的专用网络入站放行；卸载：`Remove-NetFirewallRule -DisplayName 'LanLink (Private)'`。）
-CI（`.github/workflows/build.yml`）会在 `windows-latest` 和 `macos-15`（arm64）上运行核心测试、构建并上传产物。
+CI（`.github/workflows/build.yml`）会在 `windows-latest` 和 `macos-15`（arm64）上运行核心测试、构建并上传产物。首次双平台构建（run 50623350633）均通过。
 
 ### 第一次配对
 
@@ -140,7 +140,7 @@ cargo build -p lanlink-app
 - 文件续传只在两端应用都不重启的情况下有效；重启后旧的文件消息会显示为传输记录失效，需要重新发送。
 - Windows 上控制管理员窗口需要 LanLink 自身以管理员运行；UAC 安全桌面/锁屏不可控。macOS 上 `Insert` 键没有对应映射。
 - 剪贴板图片、消息撤回/编辑、已读回执、系统通知、自动更新、安装包签名等未做。
-- macOS 的屏幕采集与输入路径用同一套 `xcap` / `enigo` 跨平台库实现，已在 Windows 机器上交叉 `cargo check --target aarch64-apple-darwin`，但尚未在 M1 真机实际跑完整流程；遇到问题请先确认屏幕录制/辅助功能授权。
+- macOS 的屏幕采集与输入路径用同一套 `xcap` / `enigo` 跨平台库实现，已在 Windows 机器上交叉 `cargo check --target aarch64-apple-darwin`，并在 GitHub Actions 的 `macos-15` arm64 runner 上完成 release 构建与 `.app` 打包；但尚未在 M1 真机实际跑完整流程；遇到问题请先确认屏幕录制/辅助功能授权。
 
 ## 工程结构
 
@@ -178,6 +178,7 @@ cargo build --release -p lanlink-app
 - 远控：请求 → 授权模态（允许控制/仅查看/拒绝）→ 仅查看画面（工具栏分辨率/FPS/帧数）→ 被控端红色置顶横幅 → 被控端「立即断开」/主控端「结束远控」→ 双方状态清理与 toast；拒绝请求路径也验证。
 - 平台层：真实抓取主屏 1920×1080 得到完整帧并编码；真实注入做了「把光标移到原位」的验证（不改动桌面），键盘/点击未对活跃桌面做注入测试。
 - 交叉类型检查：`cargo check -p lanlink-core -p lanlink-platform --target aarch64-apple-darwin` 通过（macOS 分支仅检查，未实机运行）。
+- GitHub Actions：run `50623350633` 的 `windows-latest` 与 `macos-15`（arm64）job 均成功，macOS 的 `.app` 打包与 artifact 上传成功（未真机运行）。
 - UI 第二轮：4 主题 × 浅/深共 8 套调色板全部完成并通过对比度单测；真实桌面实测了快捷切换（跟随系统 → 浅色 → 深色 → 跟随系统）、设置中的四张主题卡、外观落盘，以及第二轮重绘后的欢迎页、聊天（日期分隔/分组气泡/发送状态）、文件卡片、配对与远控授权模态、仅查看远控画面。
 
 未在本轮实机验证的路径：macOS 真机完整流程；桌面端键盘/鼠标注入的端到端效果（依赖 enigo，单测与平台探针已覆盖映射/注入接口）；断线后续传；拖拽发送；系统文件管理器定位（平台函数只验证了缺失路径报错）。这些功能已实现，但请按自己的环境验收。
