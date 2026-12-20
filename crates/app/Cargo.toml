@@ -24,10 +24,15 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"
 # Native file and folder dialogs.
 rfd = "0.18"
 
-# Only the JPEG decoder is used (remote-control frames).
-image = { version = "0.25", default-features = false, features = ["jpeg"] }
+# JPEG decoder for remote-control frames + PNG decoder for the embedded app icon.
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 
 uuid = { version = "1", features = ["v4"] }
 anyhow = "1"
 blake3 = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
+
+[target.'cfg(windows)'.build-dependencies]
+# Embeds assets/icon/lanlink.ico into the .exe so Explorer, shortcuts, taskbar
+# pins and alt-tab all show the brand icon (not the generic Windows exe icon).
+winresource = "0.1"

@@ -13,6 +13,7 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp target/release/lanlink "$APP/Contents/MacOS/lanlink"
 cp packaging/macos/Info.plist "$APP/Contents/Info.plist"
+cp crates/app/assets/icon/lanlink.icns "$APP/Contents/Resources/lanlink.icns"
 printf 'APPL????' > "$APP/Contents/PkgInfo"
 chmod +x "$APP/Contents/MacOS/lanlink"
 
@@ -28,4 +29,3 @@ fi
 echo "==> built $APP"
 echo "    first launch: open dist/LanLink.app   (or double-click in Finder)"
 echo "    macOS will ask for 屏幕录制 (host) and 辅助功能 (control) permissions."
-

@@ -3,7 +3,7 @@
 两台设备（macOS Apple Silicon + Windows）在同一个局域网里的聊天、文件互传和远程桌面。
 **纯 Rust**（egui / eframe + tokio），没有 Electron、Node、WebView 或中心服务器；端到端加密，所有数据只在本机之间流动。
 
-> 当前版本 0.1.0，范围就是「两台个人设备、同一局域网」。Windows 上是主要验证平台；
+> 当前版本 0.1.1，范围就是「两台个人设备、同一局域网」。Windows 上是主要验证平台；
 > macOS（arm64）已在 CI 的 `macos-15` runner 上编译并打包成功；尚未在 M1 真机运行验证，第一次在真机运行如遇问题请带日志反馈。
 
 仓库：<https://github.com/zunff/lanlink> ・ Windows 与 macOS（Apple Silicon）构建见 [Releases](https://github.com/zunff/lanlink/releases/latest)。
@@ -29,6 +29,12 @@
 ![远程控制请求授权](docs/screenshots/remote-request.png)
 
 更多截图见 [docs/screenshots](docs/screenshots)：[海盐深色](docs/screenshots/theme-tide-dark.png)、[陶土浅色](docs/screenshots/theme-clay-light.png)、[石墨浅色](docs/screenshots/theme-graphite-light.png)、[配对请求](docs/screenshots/pairing-request.png)、[等待对方确认](docs/screenshots/pairing-waiting-light.png)。
+
+## 应用图标
+
+![应用图标 16–128 px 在深/浅背景上的预览](docs/icon-sizes.png)
+
+松烟绿底 + 双环印记。每个尺寸都由 `scripts/gen-icon.py` 按矢量几何原生渲染（8× 超采样），不是把一张大图缩小：16 px 标题栏、24/32 px 任务栏、Alt-Tab 和资源管理器里都能看清双环。Windows 的 `.ico`（16–256 px 共 9 个尺寸）已嵌入 exe，macOS 的 `.icns`（16–512 px）随 `.app` 分发；运行时窗口图标使用 256 px 母版。
 
 ## 功能
 
@@ -56,7 +62,7 @@ cargo build --release -p lanlink-app
 .\target\release\lanlink.exe
 ```
 
-不想自己编译的话，从 [Releases](https://github.com/zunff/lanlink/releases/latest) 下载：Windows 用 `LanLink.exe`（或带 README 的 zip），macOS（Apple Silicon）用 `LanLink-v0.1.0-macos-arm64.zip`。macOS 包是 ad-hoc 签名的 `.app`，首次打开若被 Gatekeeper 拦住请右键「打开」。
+不想自己编译的话，从 [Releases](https://github.com/zunff/lanlink/releases/latest) 下载：Windows 用 `LanLink.exe`（或带 README 的 zip），macOS（Apple Silicon）用 `LanLink-v0.1.1-macos-arm64.zip`。macOS 包是 ad-hoc 签名的 `.app`，首次打开若被 Gatekeeper 拦住请右键「打开」。
 
 ```bash
 # macOS：构建并打包成 dist/LanLink.app
@@ -71,7 +77,7 @@ pwsh -ExecutionPolicy Bypass -File scripts\allow-firewall.ps1
 ```
 
 （规则名 `LanLink (Private)`，只对指定 `lanlink.exe` 的专用网络入站放行；卸载：`Remove-NetFirewallRule -DisplayName 'LanLink (Private)'`。）
-CI（`.github/workflows/build.yml`）会在 `windows-latest` 和 `macos-15`（arm64）上运行核心测试、构建并上传产物。首次双平台构建（run 50623350633）均通过。
+CI（`.github/workflows/build.yml`）会在 `windows-latest` 和 `macos-15`（arm64）上运行核心测试、构建并上传产物；双平台构建均已通过。
 
 ### 第一次配对
 
@@ -178,7 +184,8 @@ cargo build --release -p lanlink-app
 - 远控：请求 → 授权模态（允许控制/仅查看/拒绝）→ 仅查看画面（工具栏分辨率/FPS/帧数）→ 被控端红色置顶横幅 → 被控端「立即断开」/主控端「结束远控」→ 双方状态清理与 toast；拒绝请求路径也验证。
 - 平台层：真实抓取主屏 1920×1080 得到完整帧并编码；真实注入做了「把光标移到原位」的验证（不改动桌面），键盘/点击未对活跃桌面做注入测试。
 - 交叉类型检查：`cargo check -p lanlink-core -p lanlink-platform --target aarch64-apple-darwin` 通过（macOS 分支仅检查，未实机运行）。
-- GitHub Actions：run `50623350633` 的 `windows-latest` 与 `macos-15`（arm64）job 均成功，macOS 的 `.app` 打包与 artifact 上传成功（未真机运行）。
+- GitHub Actions：`windows-latest` 与 `macos-15`（arm64）job 均成功，macOS 的 `.app` 打包与 artifact 上传成功（未真机运行）。
+- 图标（v0.1.1）：从当前窗口读取到的 HICON 为 16×16 与 32×32，二者都已从新的 256 px 母版清晰缩放为双环（旧版 32 px 下只剩两个灰点）；`LanLink.exe` 的资源管理器图标也已从系统通用图标变为 LanLink 图标。多尺寸 `.ico`/`.icns` 经 Pillow 回读校验，16–512 px 齐全。
 - UI 第二轮：4 主题 × 浅/深共 8 套调色板全部完成并通过对比度单测；真实桌面实测了快捷切换（跟随系统 → 浅色 → 深色 → 跟随系统）、设置中的四张主题卡、外观落盘，以及第二轮重绘后的欢迎页、聊天（日期分隔/分组气泡/发送状态）、文件卡片、配对与远控授权模态、仅查看远控画面。
 
 未在本轮实机验证的路径：macOS 真机完整流程；桌面端键盘/鼠标注入的端到端效果（依赖 enigo，单测与平台探针已覆盖映射/注入接口）；断线后续传；拖拽发送；系统文件管理器定位（平台函数只验证了缺失路径报错）。这些功能已实现，但请按自己的环境验收。
