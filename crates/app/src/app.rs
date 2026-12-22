@@ -124,6 +124,7 @@ pub struct SettingsDraft {
     pub fps: u32,
     pub quality: u8,
     pub max_width: u32,
+    pub localsend_enabled: bool,
 }
 
 impl SettingsDraft {
@@ -133,6 +134,7 @@ impl SettingsDraft {
             fps: s.video_fps.clamp(3, 20),
             quality: s.video_quality.clamp(30, 95),
             max_width: s.video_max_width.clamp(960, 2560),
+            localsend_enabled: s.localsend_enabled,
         }
     }
 }
@@ -222,6 +224,8 @@ pub struct LanLinkApp {
     // ---- file transfer / remote control ----
     pub transfers: crate::transfer::TransferBook,
     pub remote: crate::remote::RemoteControl,
+    /// LocalSend v2 compatibility state (separate from LanLink's paired peers).
+    pub localsend: crate::localsend_ui::LocalSendUi,
     /// Latest egui context, so lifecycle hooks can issue viewport commands
     /// (always-on-top, focus, …) without threading `ctx` through every call.
     pub egui_ctx: Option<Context>,
@@ -301,7 +305,7 @@ impl LanLinkApp {
             None
         };
 
-        Ok(Self {
+        let mut app = Self {
             rt,
             node,
             node_rx,
@@ -333,13 +337,16 @@ impl LanLinkApp {
             last_link_error_at: HashMap::new(),
             transfers: Default::default(),
             remote: Default::default(),
+            localsend: Default::default(),
             egui_ctx: None,
             applied_theme,
             settings_tab: SettingsTab::Appearance,
             native_titlebar_dark,
             titlebar_reapply: false,
             last_host_theme: Some(host_theme),
-        })
+        };
+        crate::localsend_ui::startup(&mut app);
+        Ok(app)
     }
 
     // -----------------------------------------------------------------------
@@ -533,6 +540,7 @@ impl LanLinkApp {
                 self.selected_conv = None;
             }
         }
+        crate::localsend_ui::pump(self);
     }
 
     fn handle_ui_msg(&mut self, ctx: &Context, msg: UiMsg) {
@@ -1234,10 +1242,13 @@ impl LanLinkApp {
             return;
         }
         let name_changed = name != self.store.settings.name;
+        let localsend_changed =
+            draft.localsend_enabled != self.store.settings.localsend_enabled;
         self.store.settings.name = name.clone();
         self.store.settings.video_fps = draft.fps.clamp(3, 20);
         self.store.settings.video_quality = draft.quality.clamp(30, 95);
         self.store.settings.video_max_width = draft.max_width.clamp(960, 2560);
+        self.store.settings.localsend_enabled = draft.localsend_enabled;
         self.persist_settings();
         if name_changed {
             self.node.set_name(name.clone());
@@ -1245,7 +1256,14 @@ impl LanLinkApp {
             // are shown as titles, so nothing else to rename locally.
         }
         self.settings_open = false;
-        self.push_toast(ToastKind::Success, "设置已保存。");
+        if localsend_changed || (name_changed && self.store.settings.localsend_enabled) {
+            self.push_toast(
+                ToastKind::Success,
+                "设置已保存。LocalSend 的名称 / 开关将在重启 LanLink 后生效。",
+            );
+        } else {
+            self.push_toast(ToastKind::Success, "设置已保存。");
+        }
         let _ = ctx;
     }
 
@@ -1260,6 +1278,12 @@ impl LanLinkApp {
             self.store.settings.download_dir = Some(dir);
             self.persist_settings();
             self.push_toast(ToastKind::Success, "下载目录已更新。");
+            if self.store.settings.localsend_enabled {
+                self.push_toast(
+                    ToastKind::Info,
+                    "LocalSend 接收文件的保存目录将在重启 LanLink 后切换。",
+                );
+            }
         }
     }
 
@@ -1267,6 +1291,12 @@ impl LanLinkApp {
         self.store.settings.download_dir = None;
         self.persist_settings();
         self.push_toast(ToastKind::Info, "已恢复默认下载目录。");
+        if self.store.settings.localsend_enabled {
+            self.push_toast(
+                ToastKind::Info,
+                "LocalSend 接收文件的保存目录将在重启 LanLink 后切换。",
+            );
+        }
     }
 
     // -----------------------------------------------------------------------
@@ -1327,5 +1357,6 @@ impl LanLinkApp {
     fn on_exit_cleanup(&mut self) {
         crate::transfer::shutdown_transfers(self);
         crate::remote::shutdown_remote(self);
+        crate::localsend_ui::shutdown(self);
     }
 }

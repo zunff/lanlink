@@ -6,6 +6,7 @@
 //! LanLink desktop application entry point.
 
 mod app;
+mod localsend_ui;
 mod remote;
 mod remote_ui;
 mod theme;

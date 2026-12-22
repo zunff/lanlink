@@ -208,6 +208,10 @@ pub struct Settings {
     pub theme: String,
     /// Whether the app follows the host's light/dark appearance.
     pub appearance: AppearanceMode,
+    /// Experimental LocalSend v2 compatibility (HTTPS + UDP discovery on
+    /// port 53317). Opt-out; read at startup. Defaults to on for older
+    /// settings files that predate this field.
+    pub localsend_enabled: bool,
 }
 
 /// Light/dark preference. `System` follows the host OS appearance (and should
@@ -241,6 +245,7 @@ impl Default for Settings {
             video_max_width: DEFAULT_VIDEO_MAX_WIDTH,
             theme: DEFAULT_THEME_ID.to_string(),
             appearance: AppearanceMode::System,
+            localsend_enabled: true,
         }
     }
 }

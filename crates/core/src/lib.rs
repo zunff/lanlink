@@ -4,6 +4,7 @@
 //! lives here so it can be integration-tested without a window.
 
 pub mod identity;
+pub mod localsend;
 pub mod node;
 pub mod protocol;
 pub mod store;

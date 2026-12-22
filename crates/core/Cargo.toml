@@ -19,6 +19,11 @@ hex = "0.4"
 directories = "6"
 uuid = { version = "1", features = ["v4", "serde"] }
 tracing = "0.1"
+# LocalSend v2 interop: discovery, mutual-TLS HTTPS, pinning and transfer
+# engine. Default features pull a CLI/TUI we don't use; `https` is required to
+# talk to the official apps (they use self-signed certificates over HTTPS).
+localsend-rs = { version = "=0.2.0", default-features = false, features = ["https"] }
+sha2 = "0.10"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["full"] }

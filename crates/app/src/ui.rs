@@ -210,6 +210,8 @@ fn draw_sidebar(app: &mut LanLinkApp, ui: &mut Ui, ctx: &Context) {
             draw_conversation_list(app, ui);
             ui.add_space(18.0);
             draw_discovered_list(app, ui);
+            ui.add_space(14.0);
+            crate::localsend_ui::draw_section(app, ui);
             ui.add_space(18.0);
             draw_manual_connect(app, ui);
             ui.add_space(6.0);
@@ -1779,6 +1781,10 @@ fn draw_modals(app: &mut LanLinkApp, ctx: &Context) {
         show_pairing_modal(app, ctx);
         return;
     }
+    if app.localsend.incoming.is_some() {
+        show_localsend_incoming_modal(app, ctx);
+        return;
+    }
     if app.has_incoming_remote_request() {
         crate::remote_ui::show_remote_request_modal(app, ctx);
         return;
@@ -1793,6 +1799,156 @@ fn draw_modals(app: &mut LanLinkApp, ctx: &Context) {
     }
     if app.settings_open {
         show_settings_modal(app, ctx);
+    }
+}
+
+/// Incoming LocalSend file offer. This is deliberately a modal: the request
+/// comes from an unpaired LAN device and nothing is saved before the local
+/// user explicitly accepts it. Closing the dialog is treated as a decline.
+fn show_localsend_incoming_modal(app: &mut LanLinkApp, ctx: &Context) {
+    let Some(incoming) = app.localsend.incoming.clone() else {
+        return;
+    };
+    let p = theme::palette();
+    let sender = if incoming.sender.alias.trim().is_empty() {
+        "未知 LocalSend 设备".to_string()
+    } else {
+        incoming.sender.alias.trim().to_string()
+    };
+    let model = incoming
+        .sender
+        .device_model
+        .as_deref()
+        .map(str::trim)
+        .filter(|model| !model.is_empty());
+    let kind = lanlink_core::localsend::device_type_label(&incoming.sender);
+    let kind_line = match model {
+        Some(model) => format!("LocalSend · {kind} · {model}"),
+        None => format!("LocalSend · {kind}"),
+    };
+    let total: u64 = incoming.files.iter().map(|file| file.size).sum();
+    let file_count = incoming.files.len();
+    let download_dir = app.store.download_dir();
+    let mut accept = false;
+    let mut decline = false;
+
+    let resp = modal_show(ctx, "modal-localsend-incoming", 470.0, |ui| {
+        ui.horizontal(|ui| {
+            modal_title(ui, "LocalSend 文件请求", None);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                theme::chip(ui, "未配对设备", p.warning, p.warning_soft);
+            });
+        });
+        ui.add_space(8.0);
+        theme::divider(ui);
+        ui.add_space(12.0);
+        ui.horizontal(|ui| {
+            let (rect, _) = ui.allocate_exact_size(Vec2::splat(40.0), Sense::hover());
+            theme::paint_avatar(ui.painter(), rect.center(), 20.0, &sender, None, p.raised);
+            ui.add_space(6.0);
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 1.0;
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(&sender)
+                            .font(theme::medium(15.5))
+                            .color(p.text),
+                    )
+                    .truncate()
+                    .selectable(false),
+                );
+                ui.add(
+                    egui::Label::new(RichText::new(&kind_line).size(10.8).color(p.text_muted))
+                        .selectable(false),
+                );
+            });
+        });
+        ui.add_space(10.0);
+        ui.add(
+            egui::Label::new(
+                RichText::new(format!(
+                    "「{sender}」想通过同一局域网发送 {file_count} 个文件（{}）。\n接受后，文件会保存到本机下载目录；本机不会因此成为已配对设备，也无法访问聊天或远程控制。",
+                    lanlink_core::format_bytes(total)
+                ))
+                .size(12.3)
+                .color(p.text_secondary),
+            )
+            .wrap()
+            .selectable(false),
+        );
+        ui.add_space(10.0);
+        Frame::new()
+            .fill(p.sunken)
+            .corner_radius(7)
+            .inner_margin(Margin::symmetric(12, 9))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                for (idx, file) in incoming.files.iter().take(6).enumerate() {
+                    if idx > 0 {
+                        ui.add_space(4.0);
+                    }
+                    ui.horizontal(|ui| {
+                        ui.add(
+                            egui::Label::new(RichText::new(&file.name).size(11.5).color(p.text))
+                                .truncate()
+                                .selectable(false),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(lanlink_core::format_bytes(file.size))
+                                        .font(theme::mono(10.5))
+                                        .color(p.text_muted),
+                                )
+                                .selectable(false),
+                            );
+                        });
+                    });
+                }
+                if incoming.files.len() > 6 {
+                    ui.add_space(4.0);
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(format!(
+                                "还有 {} 个文件未显示…",
+                                incoming.files.len() - 6
+                            ))
+                            .size(10.5)
+                            .color(p.text_muted),
+                        )
+                        .selectable(false),
+                    );
+                }
+                ui.add_space(6.0);
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(format!("保存到：{}", download_dir.display()))
+                            .size(10.2)
+                            .color(p.text_muted),
+                    )
+                    .truncate()
+                    .selectable(false),
+                );
+            });
+        ui.add_space(6.0);
+        ui.add(
+            egui::Label::new(
+                RichText::new("设备身份只由自签 HTTPS 证书指纹确认；这是未配对设备发起的请求。")
+                    .size(10.3)
+                    .color(p.text_muted),
+            )
+            .wrap()
+            .selectable(false),
+        );
+        let (cancel, confirm) = modal_actions(ui, "拒绝", "接收文件", false);
+        decline = cancel;
+        accept = confirm;
+    });
+
+    if accept {
+        crate::localsend_ui::respond_incoming(app, true);
+    } else if decline || resp.should_close() {
+        crate::localsend_ui::respond_incoming(app, false);
     }
 }
 
@@ -2607,6 +2763,26 @@ fn settings_tab_general(
     theme::divider(ui);
     ui.add_space(12.0);
 
+    settings_heading(
+        ui,
+        "LocalSend 兼容",
+        Some("实验性：允许同一 Wi-Fi 下运行 LocalSend 的手机或电脑发现这台设备并互传文件。"),
+    );
+    ui.checkbox(
+        &mut draft.localsend_enabled,
+        RichText::new("启用 LocalSend 兼容（TCP/UDP 53317）")
+            .size(12.6)
+            .color(p.text),
+    );
+    settings_hint(
+        ui,
+        "接收仍需每次在本机确认；LocalSend 设备不会成为已配对设备，不能聊天或远控。开关、设备名称与下载目录的变更在重启 LanLink 后生效。如果同时运行 LocalSend 桌面版，请退出其中一个（两者都会占用 53317）。",
+    );
+
+    ui.add_space(14.0);
+    theme::divider(ui);
+    ui.add_space(12.0);
+
     settings_heading(ui, "文件与存储", None);
     settings_label(ui, "下载目录");
     ui.add_space(3.0);
@@ -2827,7 +3003,7 @@ fn settings_tab_network(
     notice_box(
         ui,
         NoticeKind::Info,
-        "首次使用时，请在 Windows 防火墙弹窗中允许 LanLink 访问「专用网络」。若曾误点取消：打开 Windows 安全中心 → 防火墙和网络保护 → 允许应用通过防火墙，勾选 LanLink。macOS 首次使用时会询问是否允许接受传入连接。",
+        "首次使用时，请在 Windows 防火墙弹窗中允许 LanLink 访问「专用网络」。若曾误点取消：打开 Windows 安全中心 → 防火墙和网络保护 → 允许应用通过防火墙，勾选 LanLink。macOS 首次使用时会询问是否允许接受传入连接。启用 LocalSend 兼容后还会额外监听 TCP/UDP 53317。",
     );
 
     ui.add_space(14.0);
