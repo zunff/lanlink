@@ -28,6 +28,20 @@ import time
 import zipfile
 from pathlib import Path
 
+
+def _use_utf8_stdio() -> None:
+    """Windows 非交互管道默认可能是 cp1252；日志含中文时会 UnicodeEncodeError。"""
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            try:
+                reconfigure(encoding="utf-8", errors="replace")
+            except (AttributeError, ValueError, OSError):
+                pass
+
+
+_use_utf8_stdio()
+
 ROOT = Path(__file__).resolve().parent.parent
 DIST = ROOT / "dist"
 CARGO_TOML = ROOT / "Cargo.toml"
