@@ -444,6 +444,14 @@ impl LanLinkApp {
     // Event pump (called at the start of every frame)
     // -----------------------------------------------------------------------
 
+    /// 后台待机时，遇到必须由本机用户确认的弹窗（配对、远程控制请求、
+    /// LocalSend 文件请求）自动把主窗口叫回来，避免请求在托盘里无人处理。
+    pub fn needs_tray_attention(&self) -> bool {
+        !self.pairing_queue.is_empty()
+            || self.remote.incoming.is_some()
+            || self.localsend.incoming.is_some()
+    }
+
     pub fn pump(&mut self) {
         loop {
             match self.node_rx.try_recv() {

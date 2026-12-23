@@ -5,8 +5,12 @@ mod app;
 mod localsend_ui;
 mod native;
 mod remote;
+#[cfg(target_os = "windows")]
+mod single_instance;
 mod theme;
 mod transfer;
+#[cfg(target_os = "windows")]
+mod tray;
 mod ui;
 mod util;
 
@@ -15,6 +19,17 @@ use gpui_kit::*;
 const WINDOW_TITLE: &str = "LanLink · 内网互联";
 
 fn main() {
+    // 已有实例（包括缩到托盘的）时，只把它叫回前台然后退出，避免第二个进程抢端口。
+    #[cfg(target_os = "windows")]
+    let _single_instance = match single_instance::acquire_or_activate_existing() {
+        Ok(Some(guard)) => Some(guard),
+        Ok(None) => return,
+        Err(error) => {
+            eprintln!("[lanlink] 单实例检查失败，继续启动：{error}");
+            None
+        }
+    };
+
     gpui_kit::application()
         .with_assets(gpui_kit::assets::AllAssets)
         .run(|cx| {

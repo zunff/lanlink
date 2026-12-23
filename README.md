@@ -44,6 +44,7 @@
 - **LocalSend 兼容（实验性）**：实现 LocalSend v2 协议，同一 Wi-Fi 下的 iPhone / iPad / Android 官方 LocalSend App 可以发现本机并互传文件，不需要在手机上安装 LanLink。每次接收都在本机弹窗确认；LocalSend 设备不会成为已配对设备。
 - **安全**：Noise XX 握手（X25519 + ChaCha20-Poly1305 + BLAKE2s），配对的公钥固定；未配对设备不能发消息、传文件或请求远控。解除配对会通知另一端。
 - **外观**：浅色 / 深色 / 跟随系统；默认跟随系统明暗并在变化时实时切换，也可在「设置 → 外观」或侧栏顶部的图标按钮手动切换。选择即时生效并自动保存。界面使用 GPUI Kit 的组件与主题，保留松烟墨绿强调色；品牌使用内置 Noto Serif SC，正文使用 Noto Sans SC。旧版本设置的 `theme` 字段仍保留在配置文件中，但不再影响界面。
+- **关闭到托盘待机（Windows）**：点窗口关闭按钮或 Alt+F4 不再退出，而是隐藏到右下角通知区域继续在后台运行（收消息、文件传输、LocalSend 监听都不中断）；左键单击托盘图标恢复并置前，右键菜单可「打开主窗口 / 退出 LanLink」。本机用户确认类弹窗（配对、远控请求、LocalSend）到来时会自动恢复窗口；远程控制进行中不允许隐藏到托盘。Windows 单实例：已有 LanLink（包括托盘待机中）时再次启动 exe 只会把已有窗口叫回前台后退出，不会多开第二个进程抢占 LocalSend/发现端口。macOS 暂未接入状态栏。
 
 ## 快速开始
 
@@ -220,6 +221,12 @@ cargo build --release -p lanlink-app
 - 用合成 profile 启动真实窗口并截图核对：浅色 / 深色聊天页、设置的五个标签页、连接设备、新群聊；聊天消息覆盖日期分隔、文本气泡、过期文件卡、发送状态和未读徽标。截图见 `docs/screenshots/`。
 - 本次没有自动化点击测试；带新 UI 的双实例配对、真实文件传输、远控画面与输入、LocalSend 流程仍需要在 Windows 和 macOS 15+ 上真机验收。
 - 旧版 eframe 界面下完成的详细验证（Windows 双实例、LocalSend 回环、远控授权等）见 v0.2.0 的提交历史；本次重做没有复跑其中的 macOS 交叉检查。
+
+### 托盘待机验证记录（Windows 11 x64，2026-12-24）
+
+- 使用隔离的 `LANLINK_DATA_DIR` 以普通完整性级别启动真实窗口：`Shell_NotifyIconGetRect` 确认图标已注册在右下角通知区域；点击关闭后进程存活、主窗口隐藏且未销毁，随后左键托盘回调能恢复原窗口尺寸并置前；托盘「退出」命令让进程正常退出；缩到托盘后再次启动 exe，第二个进程自动退出并把第一个实例叫回前台，本机始终只有一个 LanLink 进程。`cargo check`、`scripts/release.py build`（含 core/app 测试）通过。
+- 右键弹出菜单的鼠标人工点选未自动化覆盖；其命令通道与左键/退出共用同一套轮询和退出路径。
+
 ### LocalSend 兼容验证记录（Windows 11 x64，2026-12-22，UI 重做前）
 
 - 当时（旧 egui 界面）：`cargo test -p lanlink-core -- --test-threads=1`：13 个单元测试 + 4 个 `localsend_flow` 集成测试 + 3 个双节点测试全部通过；`cargo test -p lanlink-app`：17 个测试通过；`cargo check -p lanlink-core -p lanlink-app` 无错误。GPUI 重做后 app 测试变为 7 个工具函数测试（见上）。

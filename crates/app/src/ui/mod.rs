@@ -45,6 +45,10 @@ pub struct AppView {
     host_dark: bool,
     was_hosting: bool,
     titlebar_dark_applied: Option<bool>,
+    #[cfg(target_os = "windows")]
+    tray: Option<crate::tray::Tray>,
+    #[cfg(target_os = "windows")]
+    hidden_to_tray: bool,
     _subscriptions: Vec<Subscription>,
     _tick: Task<()>,
 }
@@ -108,26 +112,44 @@ impl AppView {
             }
         });
 
-        let tick = cx.spawn(async move |this, cx| loop {
-            cx.background_executor()
-                .timer(Duration::from_millis(60))
-                .await;
-            if this
-                .update(cx, |this, cx| {
+        #[cfg(target_os = "windows")]
+        let tray = match crate::tray::Tray::install() {
+            Ok(tray) => Some(tray),
+            Err(error) => {
+                eprintln!("[lanlink] 系统托盘初始化失败：{error}");
+                None
+            }
+        };
+
+        let tick = cx.spawn(async move |this, cx| {
+            let mut delay = Duration::from_millis(60);
+            loop {
+                cx.background_executor().timer(delay).await;
+                let hidden = match this.update(cx, |this, cx| {
+                    this.poll_tray(cx);
                     this.app.pump();
                     this.native_host_tick();
                     if this.app.scroll_to_bottom {
                         this.chat_scroll.scroll_to_bottom();
                         this.app.scroll_to_bottom = false;
                     }
-                    cx.notify();
-                })
-                .is_err()
-            {
-                break;
+                    this.tick_after_pump(cx);
+                    this.is_hidden_to_tray()
+                }) {
+                    Ok(hidden) => hidden,
+                    Err(_) => break,
+                };
+                // 隐藏到托盘待机时降低空转频率，仍然处理网络与文件传输事件。
+                delay = if hidden {
+                    Duration::from_millis(180)
+                } else {
+                    Duration::from_millis(60)
+                };
             }
         });
 
+        #[cfg(target_os = "windows")]
+        let view_handle = cx.weak_entity();
         let view = Self {
             app,
             chat_input,
@@ -140,10 +162,101 @@ impl AppView {
             host_dark,
             was_hosting: false,
             titlebar_dark_applied: None,
+            #[cfg(target_os = "windows")]
+            tray,
+            #[cfg(target_os = "windows")]
+            hidden_to_tray: false,
             _subscriptions: vec![chat_sub, manual_sub, appearance_sub, activation_sub],
             _tick: tick,
         };
+        #[cfg(target_os = "windows")]
+        if view.tray.is_some() {
+            window.on_window_should_close(cx, move |_window, cx| {
+                view_handle
+                    .update(cx, |view, cx| view.on_close_requested(cx))
+                    .unwrap_or(true)
+            });
+        }
         view
+    }
+
+    #[cfg(target_os = "windows")]
+    fn is_hidden_to_tray(&self) -> bool {
+        self.hidden_to_tray
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    fn is_hidden_to_tray(&self) -> bool {
+        false
+    }
+
+    #[cfg(target_os = "windows")]
+    fn poll_tray(&mut self, cx: &mut Context<Self>) {
+        let Some(action) = self.tray.as_ref().and_then(crate::tray::Tray::poll) else {
+            return;
+        };
+        match action {
+            crate::tray::TrayAction::Open => self.restore_main_window(cx),
+            crate::tray::TrayAction::Quit => {
+                if let Some(tray) = &self.tray {
+                    tray.set_standby(false);
+                }
+                cx.quit();
+            }
+        }
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    fn poll_tray(&mut self, _cx: &mut Context<Self>) {}
+
+    #[cfg(target_os = "windows")]
+    fn restore_main_window(&mut self, cx: &mut Context<Self>) {
+        self.hidden_to_tray = false;
+        if let Some(tray) = &self.tray {
+            tray.set_standby(false);
+        }
+        if !crate::native::show_main_window() {
+            eprintln!("[lanlink] 无法找到主窗口，恢复显示失败。");
+        }
+        cx.notify();
+    }
+
+    fn tick_after_pump(&mut self, cx: &mut Context<Self>) {
+        #[cfg(target_os = "windows")]
+        if self.hidden_to_tray {
+            if self.app.needs_tray_attention() {
+                self.restore_main_window(cx);
+            }
+            return;
+        }
+        cx.notify();
+    }
+
+    /// 点击窗口关闭按钮 / Alt+F4：隐藏到右下角托盘待机，不退出进程。
+    /// 远程控制会话进行中时不隐藏，避免被控端的安全提示消失。
+    #[cfg(target_os = "windows")]
+    fn on_close_requested(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.tray.is_none() {
+            return true;
+        }
+        let remote_busy = !self.app.remote.is_idle() || self.app.remote.incoming.is_some();
+        if remote_busy {
+            self.app
+                .push_toast(ToastKind::Warn, "远程控制进行中，请先结束远控再关闭窗口。");
+            cx.notify();
+            return false;
+        }
+        if !self.hidden_to_tray {
+            if !crate::native::hide_main_window() {
+                eprintln!("[lanlink] 找不到主窗口，无法隐藏到托盘。");
+                return true;
+            }
+            self.hidden_to_tray = true;
+            if let Some(tray) = &self.tray {
+                tray.set_standby(true);
+            }
+        }
+        false
     }
 
     /// Windows-only: mirror the "hosting keeps the window on top" behavior
