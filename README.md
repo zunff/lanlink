@@ -84,7 +84,7 @@ python scripts/release.py release 0.3.0 --title "LanLink v0.3.0 — GPUI 界面�
 
 - `dist/LanLink.exe`、`dist/LanLink-v<版本>-windows-x64.zip`、`dist/LanLink-v<版本>-macos-arm64.zip` 是本地唯一正式产物；Release 原样上传同一批文件并附带 SHA-256。
 - 发版前需要干净的 `main`、已登录的 `gh`、已提交的 `docs/releases/v<版本>.md`，并先关闭正在运行的 LanLink（Windows 会锁住 `dist/LanLink.exe`）。版本号由脚本统一写入 `Cargo.toml`、`Cargo.lock`、`README.md` 和 `packaging/macos/Info.plist`。
-- Windows 上默认等待本次提交的 CI 构建出 macOS arm64 包并一起上传；`--no-macos` 跳过，`--macos-zip PATH` 使用已有包，`--skip-tests` 仅限明确需要时。CI 成功但下载超时等情况可直接重跑同一命令续传。
+- Windows 上默认只发布本次构建的 Windows 产物；需要一起上传 macOS 包时加 `--fetch-macos`（等待本次提交的 CI 成功后自动下载 `lanlink-macos-arm64` artifact），或用 `--macos-zip PATH` 使用已有包。CI 不可用/排队过久时不要加 `--fetch-macos`。`--skip-tests` 仅限明确需要时；网络失败等情况可直接重跑同一命令续传。
 - 仓库内的 DSH skill [`.dsh/skills/lanlink-release/SKILL.md`](.dsh/skills/lanlink-release/SKILL.md) 记录了完整流程、失败续跑与发布后核对，agent 发版会按它执行。
 
 第一次启动 Windows 会弹出防火墙询问：请允许 **专用网络**。若当时点了取消或收不到连接，可在管理员 PowerShell 执行：
@@ -94,7 +94,7 @@ pwsh -ExecutionPolicy Bypass -File scripts\allow-firewall.ps1
 ```
 
 （规则名 `LanLink (Private)`，只对指定 `lanlink.exe` 的专用网络入站放行；卸载：`Remove-NetFirewallRule -DisplayName 'LanLink (Private)'`。）
-CI（`.github/workflows/build.yml`）在 `windows-latest` 和 `macos-15`（arm64）上调用同一个 `scripts/release.py build`，运行测试、构建并上传版本化 zip 作为 artifact；Windows 正式发布时脚本会下载本次提交的 macOS artifact 并上传到 GitHub Release。
+CI（`.github/workflows/build.yml`）在 `windows-latest` 和 `macos-15`（arm64）上调用同一个 `scripts/release.py build`，运行测试、构建并上传版本化 zip 作为 artifact；Windows 发布时加 `--fetch-macos` 会让脚本下载本次提交的 macOS artifact 并上传到 GitHub Release。
 
 ### 第一次配对
 

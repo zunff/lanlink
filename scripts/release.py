@@ -7,8 +7,9 @@
 
     python scripts/release.py release 0.3.0 --notes docs/releases/v0.3.0.md
         在上面全部动作之前自动更新版本号，之后提交版本提交、打 tag、推送，
-        并把同一批 dist 产物发布为 GitHub Release。Windows 上默认还会等待
-        本次提交的 GitHub Actions 构建完成，下载并上传 macOS arm64 包。
+        并把同一批 dist 产物发布为 GitHub Release。Windows 上默认只发布
+        Windows 产物；加 --fetch-macos 会等待本次提交的 Actions 成功，下载
+        macOS arm64 artifact 一起上传（也可用 --macos-zip 提供现成 zip）。
 
 只依赖 Python 3.10+ 标准库，以及 PATH 里的 cargo / git / gh（gh 仅发布时需要）。
 """
@@ -809,8 +810,8 @@ def cmd_release(args: argparse.Namespace) -> int:
         require_tool(tool)
     if sys.platform not in ("win32", "darwin"):
         raise ReleaseError("仅支持在 Windows 或 macOS 上发布 LanLink。")
-    if args.macos_zip and args.no_macos:
-        raise ReleaseError("--macos-zip 与 --no-macos 不能同时使用。")
+    if args.macos_zip and args.fetch_macos:
+        raise ReleaseError("--macos-zip 与 --fetch-macos 不能同时使用。")
 
     title = args.title or f"LanLink v{version}"
     notes_path = (
@@ -906,11 +907,11 @@ def cmd_release(args: argparse.Namespace) -> int:
         if args.macos_zip:
             mac_zip = stage_macos_zip(Path(args.macos_zip).expanduser().resolve(), DIST, version)
             assets.append(mac_zip)
-        elif not args.no_macos:
+        elif args.fetch_macos:
             mac_zip = fetch_macos_artifact(head, DIST, version, args.ci_timeout)
             assets.append(mac_zip)
         else:
-            warn("按 --no-macos 跳过 macOS 包：本次 Release 只含 Windows 产物。")
+            info("本次只发布 Windows 产物；要附带 macOS 包请加 --fetch-macos 或 --macos-zip。")
     elif sys.platform == "darwin":
         if args.macos_zip:
             warn("当前在 macOS 上，忽略 --macos-zip（已使用本地构建的 .app）。")
@@ -950,7 +951,7 @@ def build_parser() -> argparse.ArgumentParser:
             "  python scripts/release.py build --skip-tests\n"
             "  python scripts/release.py release 0.3.0 --title \"LanLink v0.3.0 — GPUI 界面重做\" "
             "--notes docs/releases/v0.3.0.md\n"
-            "  python scripts/release.py release 0.3.0 --notes docs/releases/v0.3.0.md --no-macos\n"
+            "  python scripts/release.py release 0.3.0 --notes docs/releases/v0.3.0.md --fetch-macos\n"
         ),
     )
     sub = parser.add_subparsers(dest="command", required=True)
@@ -978,9 +979,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     release.add_argument("--skip-tests", action="store_true", help="跳过测试（不建议）")
     release.add_argument(
-        "--no-macos",
+        "--fetch-macos",
         action="store_true",
-        help="Windows 上不等待 CI 的 macOS 包，Release 只上传 Windows 产物",
+        help="Windows 上额外等待本次提交的 CI 构建 macOS 包并一起上传（较慢；CI 不可用时不要加）",
     )
     release.add_argument(
         "--macos-zip",

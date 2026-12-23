@@ -58,13 +58,13 @@ GitHub Actions 只负责构建测试和提供 macOS artifact，不再手工打�
 2. 把 `0.3.0` 写进 `Cargo.toml`（workspace）、`Cargo.lock` 三个 lanlink 包、`README.md`（当前版本与示例包名）、`packaging/macos/Info.plist`（短版本 + `CFBundleVersion` 加 1）。不要手改这些版本字段。
 3. 测试 → release 构建一次 → 更新 `dist/LanLink.exe` 和 zip。
 4. 提交 `chore(release): v0.3.0`，创建附注 tag `v0.3.0`，推送 `main` 和 tag。
-5. Windows 默认等待本次提交的 `build.yml` CI 成功，下载 `lanlink-macos-arm64` artifact，改名为 `dist/LanLink-v0.3.0-macos-arm64.zip`；macOS 本机则直接用本地 `.app`。随后创建**草稿** Release，上传同一批 dist 资产、写入说明与校验值，最后才设为 published + latest。
+5. 整理这次要上传的同一批 dist 资产：Windows 默认只有 `LanLink.exe` 与 `LanLink-v0.3.0-windows-x64.zip`；如果加了 `--fetch-macos`，会等待本次提交的 `build.yml` CI 成功，下载 `lanlink-macos-arm64` artifact，改名为 `dist/LanLink-v0.3.0-macos-arm64.zip` 一起上传；macOS 本机则直接用本地 `.app`。随后创建**草稿** Release，上传资产、写入说明与校验值，最后才设为 published + latest。
 6. 打印 Release URL、桌面副本路径、各资产大小和 SHA-256。
 
 常用选项：
 
-- `--no-macos`：Windows 上不等 CI，Release 只含 Windows 产物（只有用户明确不需要 macOS 包或 CI 不可用时才用）。
-- `--macos-zip PATH`：改用已下载/已构建的 macOS arm64 zip（仍是同一提交的话）。
+- Windows 默认只发布 Windows 产物（快且不依赖 macOS runner）。用户要求附带 macOS 包、且 CI 正常时，加 `--fetch-macos` 等待本次提交的 CI 并上传 `lanlink-macos-arm64` artifact。
+- `--macos-zip PATH`：改用已下载/已构建的 macOS arm64 zip（仍是同一提交的话），不再等待 CI。
 - `--ci-timeout SECONDS`：等待 macOS CI 的秒数，默认 1800。
 - `--skip-tests`：只限用户明确要求跳过；发版默认必须跑测试。
 - 不给 `--title` 时标题为 `LanLink v<版本>`；不给 `--notes` 时使用默认路径 `docs/releases/v<版本>.md`。
@@ -89,7 +89,7 @@ GitHub Actions 只负责构建测试和提供 macOS artifact，不再手工打�
 - **构建/测试失败**：脚本会把已改写的版本文件恢复到 git 干净状态；修复后重跑同一命令。看最后一段错误和 `git status`。
 - **网络/TLS 抖动**：`git fetch/push`、`gh` 都带自动重试。`gh auth status` 报 TLS handshake timeout 通常是暂时网络问题，不是没登录；稍后重跑或先测 `git ls-remote origin`。
 - **提交已产生但推送/上传失败**：版本文件与 tag 已在本地。先确认 `git log -1 --oneline` 是 `chore(release): v<版本>` 且 `git status` 干净，然后**重跑同一条 release 命令**。脚本识别 `Cargo.toml` 已是目标版本，会复用本地 tag、补推、复用草稿 Release 并以 `--clobber` 补传缺失资产；不要手工删除 tag 或重建版本提交。
-- **macOS 下载超时/失败**：Windows 构建和桌面副本已更新、发布提交已推送；后续重跑会重新走同一流程并继续拉取，不会生成第二个版本提交。
+- **macOS CI 排队过久、被取消或下载失败**：Windows 构建和桌面副本已更新、发布提交已推送，Release 尚未创建。先查 `gh run view <id> --json status,conclusion,jobs`；runner 不可用时去掉 `--fetch-macos` 重跑同版本命令即可只发布 Windows 产物（或稍后把 `--macos-zip PATH` 补传），不会生成第二个版本提交。不要反复无谓等待被取消的 job。
 - **`dist\LanLink.exe` 被占用**：关闭 LanLink 窗口（必要时确认旧进程 `Get-Process lanlink` 已退出）后重跑；不要杀掉用户正在用的窗口而不说明。
 - 任何一步失败都要如实报告卡在哪里、哪些远端状态已改变（是否已 push/tag、是否留下 draft Release）；不要把未完成的发布说成已发布。
 
