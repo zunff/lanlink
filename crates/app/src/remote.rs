@@ -2,9 +2,9 @@
 //! permission-aware input injection and peer lifecycle hooks.
 
 use crate::app::{LanLinkApp, MainView, ToastKind, UiMsg};
-use eframe::egui;
-use lanlink_core::protocol::{InputEvent, RemoteMode, WireMessage};
+use gpui_kit::RenderImage;
 use lanlink_core::now_ms;
+use lanlink_core::protocol::{InputEvent, RemoteMode, WireMessage};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -13,8 +13,7 @@ use std::time::{Duration, Instant};
 /// Controller waits at most this long for the host's RemoteResponse.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(90);
 /// Host capture failure message hint (macOS permission wording differs).
-const MAC_HINT: &str =
-    "请在 系统设置 → 隐私与安全性 → 屏幕录制 中允许 LanLink，然后重试。";
+const MAC_HINT: &str = "请在 系统设置 → 隐私与安全性 → 屏幕录制 中允许 LanLink，然后重试。";
 const WIN_HINT: &str = "请确认当前桌面会话可见、未被锁屏或安全策略限制。";
 
 pub struct IncomingRemoteRequest {
@@ -36,7 +35,8 @@ pub struct RemoteSession {
     pub mode: RemoteMode,
     pub width: u32,
     pub height: u32,
-    pub texture: Option<egui::TextureHandle>,
+    /// Latest decoded frame, drawn by the GPUI view with `img()`.
+    pub texture: Option<Arc<RenderImage>>,
     /// Sequence number of the frame currently displayed.
     pub seq: u64,
     pub started_at: Instant,
@@ -280,11 +280,7 @@ impl LanLinkApp {
     pub fn end_controlling(&mut self, reason: &str) {
         let state = std::mem::replace(&mut self.remote.state, RemoteState::Idle);
         if let RemoteState::Controlling(sess) = state {
-            if sess.keyboard_active {
-                if let Some(ctx) = &self.egui_ctx {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::IMEAllowed(false));
-                }
-            }
+            let _ = sess.keyboard_active;
             self.send_reliable(
                 &sess.peer_id,
                 WireMessage::RemoteEnd {
@@ -309,7 +305,6 @@ impl LanLinkApp {
         let Some(req) = self.remote.incoming.take() else {
             return;
         };
-        let ctx = self.egui_ctx.clone();
         match mode {
             None => {
                 self.send_reliable(
@@ -361,7 +356,8 @@ impl LanLinkApp {
                 let session_id_task = sid.clone();
 
                 let task = self.rt.spawn(async move {
-                    let interval = Duration::from_millis((1000 / fps.max(1)) as u64).max(Duration::from_millis(10));
+                    let interval = Duration::from_millis((1000 / fps.max(1)) as u64)
+                        .max(Duration::from_millis(10));
                     let mut seq: u64 = 0;
                     loop {
                         if stop_task.load(Ordering::Relaxed) {
@@ -433,14 +429,6 @@ impl LanLinkApp {
                     last_restore_at: None,
                 });
 
-                // Keep the shared window visible / on top while hosting.
-                if let Some(ctx) = &ctx {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-                    ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(
-                        egui::WindowLevel::AlwaysOnTop,
-                    ));
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-                }
                 self.push_toast(
                     ToastKind::Success,
                     if mode == RemoteMode::Control {
@@ -479,10 +467,6 @@ impl LanLinkApp {
                 },
             );
         }
-        if let Some(ctx) = &self.egui_ctx {
-            ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::Normal));
-            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-        }
     }
 
     /// "立即断开" on the host banner.
@@ -492,17 +476,14 @@ impl LanLinkApp {
             return;
         }
         self.stop_hosting(true, "被控端点击了立即断开");
-        self.push_toast(
-            ToastKind::Info,
-            "已断开远程控制，窗口已恢复正常显示。",
-        );
+        self.push_toast(ToastKind::Info, "已断开远程控制，窗口已恢复正常显示。");
     }
 
     // -----------------------------------------------------------------------
     // Controller-side decode pump (called once per UI frame)
     // -----------------------------------------------------------------------
 
-    pub fn pump_remote(&mut self, ctx: &egui::Context) {
+    pub fn pump_remote(&mut self) {
         // An unanswered incoming request should not linger forever if the
         // controller walked away (it also times out on its own after 90 s).
         let stale_incoming = self
@@ -564,16 +545,7 @@ impl LanLinkApp {
         };
         match decode_jpeg(&frame.jpeg) {
             Ok((w, h, image)) => {
-                match sess.texture.as_mut() {
-                    Some(tex) => tex.set(image, egui::TextureOptions::LINEAR),
-                    None => {
-                        sess.texture = Some(ctx.load_texture(
-                            format!("remote-screen-{}", sess.session_id),
-                            image,
-                            egui::TextureOptions::LINEAR,
-                        ));
-                    }
-                }
+                sess.texture = Some(Arc::new(image));
                 sess.width = w;
                 sess.height = h;
                 sess.seq = frame.seq;
@@ -595,7 +567,7 @@ impl LanLinkApp {
     // -----------------------------------------------------------------------
 }
 
-fn decode_jpeg(jpeg: &[u8]) -> Result<(u32, u32, egui::ColorImage), String> {
+fn decode_jpeg(jpeg: &[u8]) -> Result<(u32, u32, RenderImage), String> {
     if jpeg.is_empty() {
         return Err("收到空的画面数据".to_string());
     }
@@ -606,42 +578,13 @@ fn decode_jpeg(jpeg: &[u8]) -> Result<(u32, u32, egui::ColorImage), String> {
     if w == 0 || h == 0 || w > 16_384 || h > 16_384 {
         return Err(format!("画面尺寸异常（{w}×{h}）"));
     }
-    let color = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], rgba.as_raw());
-    Ok((w, h, color))
-}
-
-/// While hosting, keep the shared window visible: if it was minimized (by the
-/// OS or by an injected click landing on our own title bar), ask the viewport
-/// to restore it and re-assert always-on-top/focus. Throttled to at most once
-/// per second, and also called from `App::logic` so it works while the window
-/// is hidden and eframe only runs the logic pass.
-pub fn ensure_host_visible(app: &mut LanLinkApp, ctx: &egui::Context) {
-    if !matches!(app.remote.state, RemoteState::Hosting(_)) {
-        return;
+    // GPUI expects RenderImage pixels in BGRA order (alpha untouched).
+    let mut bgra = rgba.into_raw();
+    for pixel in bgra.chunks_exact_mut(4) {
+        pixel.swap(0, 2);
     }
-    if !ctx.input(|i| i.viewport().minimized).unwrap_or(false) {
-        return;
-    }
-    let due = match &mut app.remote.state {
-        RemoteState::Hosting(host) => {
-            let due = host
-                .last_restore_at
-                .map(|t| t.elapsed() > Duration::from_secs(1))
-                .unwrap_or(true);
-            if due {
-                host.last_restore_at = Some(Instant::now());
-            }
-            due
-        }
-        _ => false,
-    };
-    if due {
-        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-        ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(
-            egui::WindowLevel::AlwaysOnTop,
-        ));
-        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-    }
+    let buffer = image::RgbaImage::from_raw(w, h, bgra).ok_or("无法创建画面缓冲")?;
+    Ok((w, h, RenderImage::new(vec![image::Frame::new(buffer)])))
 }
 
 /// Handle remote-protocol wire messages; non-remote messages are ignored.
@@ -654,10 +597,9 @@ pub fn handle_remote_message(app: &mut LanLinkApp, from: &str, message: WireMess
             mode,
             reason,
         } => on_remote_response(app, from, &session_id, accepted, mode, reason),
-        WireMessage::RemoteEnd {
-            session_id,
-            reason,
-        } => on_remote_end(app, from, &session_id, &reason),
+        WireMessage::RemoteEnd { session_id, reason } => {
+            on_remote_end(app, from, &session_id, &reason)
+        }
         WireMessage::VideoFrame {
             session_id,
             seq,
@@ -705,9 +647,6 @@ fn on_remote_request(app: &mut LanLinkApp, from: &str, session_id: String) {
         peer_name: peer_name.clone(),
         received_at: Instant::now(),
     });
-    if let Some(ctx) = &app.egui_ctx {
-        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-    }
     app.push_toast(
         ToastKind::Info,
         format!("收到来自「{peer_name}」的远程控制请求，请在弹窗中选择是否允许。"),
@@ -749,10 +688,7 @@ fn on_remote_response(
         } else {
             reason
         };
-        app.push_toast(
-            ToastKind::Warn,
-            format!("「{name}」拒绝了远程控制：{why}"),
-        );
+        app.push_toast(ToastKind::Warn, format!("「{name}」拒绝了远程控制：{why}"));
         return;
     }
     app.remote.state = RemoteState::Controlling(RemoteSession::new(
@@ -789,7 +725,10 @@ fn on_remote_end(app: &mut LanLinkApp, from: &str, session_id: &str, reason: &st
         .unwrap_or(false);
     if incoming_matches {
         app.remote.incoming = None;
-        app.push_toast(ToastKind::Info, format!("对方取消了远程控制请求（{why}）。"));
+        app.push_toast(
+            ToastKind::Info,
+            format!("对方取消了远程控制请求（{why}）。"),
+        );
         return;
     }
 
@@ -800,20 +739,14 @@ fn on_remote_end(app: &mut LanLinkApp, from: &str, session_id: &str, reason: &st
             ..
         } if sid == session_id && peer_id == from => {
             app.remote.state = RemoteState::Idle;
-            app.push_toast(
-                ToastKind::Info,
-                format!("对方结束了远程控制请求：{why}"),
-            );
+            app.push_toast(ToastKind::Info, format!("对方结束了远程控制请求：{why}"));
         }
         RemoteState::Controlling(sess) if sess.session_id == session_id && sess.peer_id == from => {
             app.remote.state = RemoteState::Idle;
             if app.view == MainView::Remote {
                 app.view = MainView::Chat;
             }
-            app.push_toast(
-                ToastKind::Info,
-                format!("对方结束了远程控制：{why}"),
-            );
+            app.push_toast(ToastKind::Info, format!("对方结束了远程控制：{why}"));
             app.chat_input_focus = true;
         }
         RemoteState::Hosting(host) if host.session_id == session_id && host.peer_id == from => {
@@ -854,19 +787,14 @@ fn on_video_frame(
             return;
         }
         // Keep only the newest frame; decoding happens in `pump_remote`.
-        sess.pending_frame = Some(PendingFrame {
-            seq,
-            jpeg,
-        });
+        sess.pending_frame = Some(PendingFrame { seq, jpeg });
     }
 }
 
 fn on_remote_input(app: &mut LanLinkApp, from: &str, session_id: &str, event: InputEvent) {
     // Validate against the active hosting session first.
     let mismatch = match &app.remote.state {
-        RemoteState::Hosting(host) => {
-            host.peer_id != from || host.session_id != session_id
-        }
+        RemoteState::Hosting(host) => host.peer_id != from || host.session_id != session_id,
         _ => true,
     };
     if mismatch {
@@ -924,11 +852,12 @@ pub fn handle_remote_ui_msg(app: &mut LanLinkApp, msg: UiMsg) {
                 return;
             }
             app.stop_hosting(true, "屏幕采集失败，远程控制已结束");
-            let hint = if cfg!(target_os = "macos") { MAC_HINT } else { WIN_HINT };
-            app.push_toast(
-                ToastKind::Error,
-                format!("{error}。远程控制已停止。{hint}"),
-            );
+            let hint = if cfg!(target_os = "macos") {
+                MAC_HINT
+            } else {
+                WIN_HINT
+            };
+            app.push_toast(ToastKind::Error, format!("{error}。远程控制已停止。{hint}"));
         }
         UiMsg::RemoteSendFailed {
             session_id,
@@ -942,10 +871,7 @@ pub fn handle_remote_ui_msg(app: &mut LanLinkApp, msg: UiMsg) {
             );
             if matched {
                 app.remote.state = RemoteState::Idle;
-                app.push_toast(
-                    ToastKind::Error,
-                    format!("远程控制请求发送失败：{error}"),
-                );
+                app.push_toast(ToastKind::Error, format!("远程控制请求发送失败：{error}"));
             }
         }
         _ => {}
@@ -968,11 +894,7 @@ fn abort_remote_for_peer(app: &mut LanLinkApp, peer_id: &str) -> bool {
     match state {
         RemoteState::Requesting { peer_id: p, .. } if p == peer_id => true,
         RemoteState::Controlling(sess) if sess.peer_id == peer_id => {
-            if sess.keyboard_active {
-                if let Some(ctx) = &app.egui_ctx {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::IMEAllowed(false));
-                }
-            }
+            let _ = sess.keyboard_active;
             if app.view == MainView::Remote {
                 app.view = MainView::Chat;
             }
@@ -982,12 +904,6 @@ fn abort_remote_for_peer(app: &mut LanLinkApp, peer_id: &str) -> bool {
             host.stop.store(true, Ordering::Relaxed);
             if let Some(task) = host.task {
                 task.abort();
-            }
-            if let Some(ctx) = &app.egui_ctx {
-                ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(
-                    egui::WindowLevel::Normal,
-                ));
-                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
             }
             true
         }
@@ -1004,10 +920,7 @@ pub fn on_peer_online_remote(_app: &mut LanLinkApp, _device_id: &str) {}
 pub fn on_peer_offline_remote(app: &mut LanLinkApp, device_id: &str) {
     let was_active = abort_remote_for_peer(app, device_id);
     if was_active {
-        app.push_toast(
-            ToastKind::Warn,
-            "连接已断开，远程控制已结束。",
-        );
+        app.push_toast(ToastKind::Warn, "连接已断开，远程控制已结束。");
     }
 }
 

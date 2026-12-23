@@ -120,7 +120,7 @@ impl IncomingTransfer {
 
 /// Native "pick files" dialog + start one outgoing transfer per chosen file.
 /// Called on the UI thread (rfd is blocking by design on desktop).
-pub fn pick_and_send_files(app: &mut LanLinkApp, _ctx: eframe::egui::Context) {
+pub fn pick_and_send_files(app: &mut LanLinkApp) {
     let Some(conv_id) = app.selected_conv.clone() else {
         return;
     };
@@ -165,10 +165,7 @@ pub fn start_outgoing_file(app: &mut LanLinkApp, conv: Conversation, path: PathB
     if conv.kind == lanlink_core::ConversationKind::Direct {
         if let Some(peer) = conv.other_members(&self_id).next() {
             if app.store.peer(peer).is_none() {
-                app.push_toast(
-                    ToastKind::Warn,
-                    "对方已解除配对，无法继续发送文件。",
-                );
+                app.push_toast(ToastKind::Warn, "对方已解除配对，无法继续发送文件。");
                 return;
             }
         }
@@ -214,10 +211,7 @@ pub fn start_outgoing_file(app: &mut LanLinkApp, conv: Conversation, path: PathB
         return;
     };
     if others.len() > 1 && app.node.link(&peer_id).is_some() {
-        app.push_toast(
-            ToastKind::Info,
-            "当前版本的群聊文件只发送给一位在线成员。",
-        );
+        app.push_toast(ToastKind::Info, "当前版本的群聊文件只发送给一位在线成员。");
     }
 
     let transfer_id = uuid::Uuid::new_v4().to_string();
@@ -446,14 +440,29 @@ pub fn handle_transfer_message(
             size,
             blake3,
         } => {
-            on_file_offer(app, from, transfer_id, conversation, message, name, size, blake3);
+            on_file_offer(
+                app,
+                from,
+                transfer_id,
+                conversation,
+                message,
+                name,
+                size,
+                blake3,
+            );
             Ok(())
         }
-        WireMessage::FileAccept { transfer_id, offset } => {
+        WireMessage::FileAccept {
+            transfer_id,
+            offset,
+        } => {
             on_file_accept(app, from, transfer_id, offset);
             Ok(())
         }
-        WireMessage::FileReject { transfer_id, reason } => {
+        WireMessage::FileReject {
+            transfer_id,
+            reason,
+        } => {
             on_file_reject(app, from, &transfer_id, reason);
             Ok(())
         }
@@ -484,7 +493,10 @@ pub fn handle_transfer_message(
             on_file_ack(app, from, &transfer_id, received);
             Ok(())
         }
-        WireMessage::FileCancel { transfer_id, reason } => {
+        WireMessage::FileCancel {
+            transfer_id,
+            reason,
+        } => {
             on_file_cancel(app, from, transfer_id, reason);
             Ok(())
         }
@@ -604,7 +616,10 @@ fn on_file_offer(
                 reason: "文件校验信息无效".to_string(),
             },
         );
-        app.push_toast(ToastKind::Warn, "对方发来的文件缺少有效的校验信息，已拒绝。");
+        app.push_toast(
+            ToastKind::Warn,
+            "对方发来的文件缺少有效的校验信息，已拒绝。",
+        );
         return;
     }
     if size > MAX_FILE_SIZE {
@@ -642,9 +657,10 @@ fn on_file_offer(
     let mut file: Option<File> = None;
     for _ in 0..64 {
         let taken = |p: &Path| {
-            app.transfers.incoming.values().any(|i| {
-                i.dest == p && !matches!(i.phase, InPhase::Done | InPhase::Failed(_))
-            })
+            app.transfers
+                .incoming
+                .values()
+                .any(|i| i.dest == p && !matches!(i.phase, InPhase::Done | InPhase::Failed(_)))
         };
         let candidate = util::unique_dest(&dir, &clean, &taken);
         let part = util::part_path_for(&candidate);
@@ -1016,7 +1032,13 @@ fn on_file_done(app: &mut LanLinkApp, from: &str, transfer_id: String) {
         if inm.peer_id != from {
             return;
         }
-        (inm.phase.clone(), inm.bytes_received, inm.size, inm.expected_hash.clone(), inm.part_path.clone())
+        (
+            inm.phase.clone(),
+            inm.bytes_received,
+            inm.size,
+            inm.expected_hash.clone(),
+            inm.part_path.clone(),
+        )
     };
     let (phase, received, size, expected_hash, part) = state;
     match phase {
@@ -1138,10 +1160,7 @@ fn finish_incoming_verify(
                 error: Some(reason.clone()),
             },
         );
-        app.push_toast(
-            ToastKind::Error,
-            format!("接收「{name}」失败：{reason}"),
-        );
+        app.push_toast(ToastKind::Error, format!("接收「{name}」失败：{reason}"));
         return;
     }
 
@@ -1203,10 +1222,7 @@ fn finish_incoming_verify(
                 error: Some(reason.clone()),
             },
         );
-        app.push_toast(
-            ToastKind::Error,
-            format!("接收「{name}」失败：{reason}"),
-        );
+        app.push_toast(ToastKind::Error, format!("接收「{name}」失败：{reason}"));
         return;
     }
 
@@ -1263,7 +1279,10 @@ fn on_file_result(
             out.done_at = Some(Instant::now());
             out.last_error = None;
         }
-        if app.store.set_message_state(&msg_id, DeliveryState::Delivered) {
+        if app
+            .store
+            .set_message_state(&msg_id, DeliveryState::Delivered)
+        {
             app.persist_state();
         }
         app.push_toast(
@@ -1273,10 +1292,7 @@ fn on_file_result(
     } else {
         let reason = error.unwrap_or_else(|| "对方校验失败".to_string());
         fail_out(app, transfer_id, reason.clone());
-        app.push_toast(
-            ToastKind::Error,
-            format!("「{name}」发送失败：{reason}"),
-        );
+        app.push_toast(ToastKind::Error, format!("「{name}」发送失败：{reason}"));
     }
 }
 
@@ -1398,10 +1414,7 @@ fn fail_incoming(app: &mut LanLinkApp, transfer_id: &str, reason: String, notify
             },
         );
     }
-    app.push_toast(
-        ToastKind::Error,
-        format!("接收「{name}」失败：{reason}"),
-    );
+    app.push_toast(ToastKind::Error, format!("接收「{name}」失败：{reason}"));
 }
 
 /// Send a FileOffer for a hashed outgoing transfer (or re-offer after reconnect).
@@ -1472,9 +1485,7 @@ pub fn on_peer_online_transfer(app: &mut LanLinkApp, device_id: &str) {
         .transfers
         .outgoing
         .iter()
-        .filter(|(_, o)| {
-            o.peer_id == device_id && matches!(o.phase, OutPhase::WaitingReconnect(_))
-        })
+        .filter(|(_, o)| o.peer_id == device_id && matches!(o.phase, OutPhase::WaitingReconnect(_)))
         .map(|(id, _)| id.clone())
         .collect();
     for id in ids {

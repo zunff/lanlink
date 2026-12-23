@@ -13,10 +13,8 @@ path = "src/main.rs"
 lanlink-core = { path = "../core" }
 lanlink-platform = { path = "../platform" }
 
-# UI stack. eframe's default features give us the wgpu renderer (DX12 on
-# Windows, Metal on macOS), clipboard, links and the bundled fallback fonts.
-egui = "=0.38.1"
-eframe = "=0.38.1"
+# UI stack: GPUI Kit brings GPUI, its component layer, themes and Lucide icons.
+gpui-kit = "=1.1.0"
 
 # Async runtime for the network node and background file / capture tasks.
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs", "io-util"] }

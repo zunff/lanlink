@@ -1,7 +1,6 @@
 //! Small pure helpers shared across the app: local time, LAN address, file
-//! name sanitising for received files, and egui → LanLink key mapping.
+//! name sanitising for received files, and GPUI → LanLink key mapping.
 
-use eframe::egui;
 use lanlink_core::protocol::{KeyCode, Modifiers};
 
 // ---------------------------------------------------------------------------
@@ -95,7 +94,10 @@ pub fn parse_manual_addr(input: &str) -> Result<std::net::SocketAddr, String> {
     // IPv6 in brackets without a port: `[fe80::1]`.
     if let Some(inner) = text.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
         if let Ok(ip) = inner.parse::<std::net::Ipv6Addr>() {
-            return Ok(std::net::SocketAddr::new(std::net::IpAddr::V6(ip), default_port));
+            return Ok(std::net::SocketAddr::new(
+                std::net::IpAddr::V6(ip),
+                default_port,
+            ));
         }
     }
     // `host:port` with a non-IP host (e.g. a `.local` name).
@@ -143,10 +145,7 @@ fn is_reserved_windows_name(stem: &str) -> bool {
 /// created inside the download directory on Windows and macOS alike.
 pub fn sanitize_file_name(input: &str) -> String {
     // Only ever keep the final path component (both separators are stripped).
-    let base = input
-        .rsplit(|c| c == '/' || c == '\\')
-        .next()
-        .unwrap_or("");
+    let base = input.rsplit(|c| c == '/' || c == '\\').next().unwrap_or("");
     let mut out = String::with_capacity(base.len());
     for ch in base.chars() {
         let bad = ch.is_control()
@@ -231,129 +230,128 @@ pub fn part_path_for(dest: &std::path::Path) -> std::path::PathBuf {
 }
 
 // ---------------------------------------------------------------------------
-// egui input → LanLink protocol input
+// GPUI input → LanLink protocol input
 // ---------------------------------------------------------------------------
 
-/// Map an egui logical key to the protocol's physical-style KeyCode.
-/// Shifted punctuation keys are mapped to their base key so that the host
-/// receives e.g. Shift + Slash for `?` on a US layout.
-pub fn keycode_from_egui(key: egui::Key) -> Option<KeyCode> {
-    use egui::Key as K;
+/// Map a GPUI key name (`Keystroke::key`) to the protocol's physical-style
+/// KeyCode. Printable keys arrive as lowercase characters; shifted symbols are
+/// mapped back to their base key because the modifier travels separately.
+pub fn keycode_from_key(key: &str) -> Option<KeyCode> {
     use KeyCode as C;
-    Some(match key {
-        K::A => C::A,
-        K::B => C::B,
-        K::C => C::C,
-        K::D => C::D,
-        K::E => C::E,
-        K::F => C::F,
-        K::G => C::G,
-        K::H => C::H,
-        K::I => C::I,
-        K::J => C::J,
-        K::K => C::K,
-        K::L => C::L,
-        K::M => C::M,
-        K::N => C::N,
-        K::O => C::O,
-        K::P => C::P,
-        K::Q => C::Q,
-        K::R => C::R,
-        K::S => C::S,
-        K::T => C::T,
-        K::U => C::U,
-        K::V => C::V,
-        K::W => C::W,
-        K::X => C::X,
-        K::Y => C::Y,
-        K::Z => C::Z,
-        K::Num0 => C::Digit0,
-        K::Num1 => C::Digit1,
-        K::Num2 => C::Digit2,
-        K::Num3 => C::Digit3,
-        K::Num4 => C::Digit4,
-        K::Num5 => C::Digit5,
-        K::Num6 => C::Digit6,
-        K::Num7 => C::Digit7,
-        K::Num8 => C::Digit8,
-        K::Num9 => C::Digit9,
-        K::F1 => C::F1,
-        K::F2 => C::F2,
-        K::F3 => C::F3,
-        K::F4 => C::F4,
-        K::F5 => C::F5,
-        K::F6 => C::F6,
-        K::F7 => C::F7,
-        K::F8 => C::F8,
-        K::F9 => C::F9,
-        K::F10 => C::F10,
-        K::F11 => C::F11,
-        K::F12 => C::F12,
-        K::Enter => C::Enter,
-        K::Escape => C::Escape,
-        K::Tab => C::Tab,
-        K::Backspace => C::Backspace,
-        K::Delete => C::Delete,
-        K::Insert => C::Insert,
-        K::Home => C::Home,
-        K::End => C::End,
-        K::PageUp => C::PageUp,
-        K::PageDown => C::PageDown,
-        K::ArrowUp => C::ArrowUp,
-        K::ArrowDown => C::ArrowDown,
-        K::ArrowLeft => C::ArrowLeft,
-        K::ArrowRight => C::ArrowRight,
-        K::Space => C::Space,
-        K::Minus => C::Minus,
-        K::Equals => C::Equal,
-        K::Comma => C::Comma,
-        K::Period => C::Period,
-        K::Slash => C::Slash,
-        K::Semicolon => C::Semicolon,
-        K::Quote => C::Quote,
-        K::Backtick => C::Backquote,
-        K::OpenBracket => C::BracketLeft,
-        K::CloseBracket => C::BracketRight,
-        K::Backslash => C::Backslash,
-        K::CapsLock => C::CapsLock,
-        // Shifted variants → the base physical key; the Shift modifier is
-        // carried separately in the KeyChord.
-        K::Colon => C::Semicolon,
-        K::Plus => C::Equal,
-        K::Pipe => C::Backslash,
-        K::Questionmark => C::Slash,
-        K::Exclamationmark => C::Digit1,
-        K::OpenCurlyBracket => C::BracketLeft,
-        K::CloseCurlyBracket => C::BracketRight,
+    let lower = key.to_ascii_lowercase();
+    Some(match lower.as_str() {
+        "a" => C::A,
+        "b" => C::B,
+        "c" => C::C,
+        "d" => C::D,
+        "e" => C::E,
+        "f" => C::F,
+        "g" => C::G,
+        "h" => C::H,
+        "i" => C::I,
+        "j" => C::J,
+        "k" => C::K,
+        "l" => C::L,
+        "m" => C::M,
+        "n" => C::N,
+        "o" => C::O,
+        "p" => C::P,
+        "q" => C::Q,
+        "r" => C::R,
+        "s" => C::S,
+        "t" => C::T,
+        "u" => C::U,
+        "v" => C::V,
+        "w" => C::W,
+        "x" => C::X,
+        "y" => C::Y,
+        "z" => C::Z,
+        "0" => C::Digit0,
+        "1" => C::Digit1,
+        "2" => C::Digit2,
+        "3" => C::Digit3,
+        "4" => C::Digit4,
+        "5" => C::Digit5,
+        "6" => C::Digit6,
+        "7" => C::Digit7,
+        "8" => C::Digit8,
+        "9" => C::Digit9,
+        "f1" => C::F1,
+        "f2" => C::F2,
+        "f3" => C::F3,
+        "f4" => C::F4,
+        "f5" => C::F5,
+        "f6" => C::F6,
+        "f7" => C::F7,
+        "f8" => C::F8,
+        "f9" => C::F9,
+        "f10" => C::F10,
+        "f11" => C::F11,
+        "f12" => C::F12,
+        "enter" | "return" => C::Enter,
+        "escape" | "esc" => C::Escape,
+        "tab" => C::Tab,
+        "backspace" => C::Backspace,
+        "delete" => C::Delete,
+        "insert" => C::Insert,
+        "home" => C::Home,
+        "end" => C::End,
+        "pageup" => C::PageUp,
+        "pagedown" => C::PageDown,
+        "up" => C::ArrowUp,
+        "down" => C::ArrowDown,
+        "left" => C::ArrowLeft,
+        "right" => C::ArrowRight,
+        "space" => C::Space,
+        "minus" | "-" => C::Minus,
+        "equal" | "=" => C::Equal,
+        "comma" | "," => C::Comma,
+        "period" | "." => C::Period,
+        "slash" | "/" => C::Slash,
+        "semicolon" | ";" => C::Semicolon,
+        "quote" | "'" => C::Quote,
+        "backquote" | "grave" | "`" => C::Backquote,
+        "leftbracket" | "[" => C::BracketLeft,
+        "rightbracket" | "]" => C::BracketRight,
+        "backslash" | "\\" => C::Backslash,
+        "capslock" => C::CapsLock,
+        // Shifted variants → their base physical key; Shift is carried in
+        // the KeyChord modifiers.
+        "colon" | ":" => C::Semicolon,
+        "plus" | "+" => C::Equal,
+        "pipe" | "|" => C::Backslash,
+        "question" | "?" => C::Slash,
+        "exclam" | "!" => C::Digit1,
+        "braceleft" | "{" => C::BracketLeft,
+        "braceright" | "}" => C::BracketRight,
         _ => return None,
     })
 }
 
-/// egui modifiers → protocol modifiers. Cmd on macOS becomes `meta`; on
-/// Windows/Linux `ctrl` stays ctrl.
-pub fn protocol_modifiers(m: &egui::Modifiers) -> Modifiers {
+/// GPUI modifiers → protocol modifiers. Cmd on macOS becomes `meta`.
+pub fn protocol_modifiers(m: &gpui_kit::Modifiers) -> Modifiers {
     Modifiers {
         shift: m.shift,
-        ctrl: m.ctrl,
+        ctrl: m.control,
         alt: m.alt,
-        meta: m.mac_cmd || m.command && !cfg!(target_os = "windows"),
+        meta: cfg!(target_os = "macos") && m.platform,
     }
 }
 
-/// Convert an egui wheel delta into LanLink "notches" (dy > 0 scrolls up,
-/// dx > 0 scrolls content right). Line/Page deltas are already notches; touch
-/// pad points are divided by 40. Each event is clamped to ±100 notches.
-pub fn wheel_notches(unit: egui::MouseWheelUnit, delta: egui::Vec2) -> (f32, f32) {
-    let scale = match unit {
-        egui::MouseWheelUnit::Point => 1.0 / 40.0,
-        egui::MouseWheelUnit::Line | egui::MouseWheelUnit::Page => 1.0,
-    };
-    (
-        (delta.x * scale).clamp(-100.0, 100.0),
-        (delta.y * scale).clamp(-100.0, 100.0),
-    )
+/// Convert a GPUI scroll delta into LanLink "notches" (dy > 0 scrolls up).
+/// Wheel lines are already notches; pixel deltas (touchpads) use 40 px per
+/// notch, matching the previous egui mapping.
+pub fn wheel_notches(delta: &gpui_kit::ScrollDelta) -> (f32, f32) {
+    use gpui_kit::ScrollDelta;
+    match delta {
+        ScrollDelta::Lines(p) => (p.x.clamp(-100.0, 100.0), p.y.clamp(-100.0, 100.0)),
+        ScrollDelta::Pixels(p) => {
+            let x = f32::from(p.x) / 40.0;
+            let y = f32::from(p.y) / 40.0;
+            (x.clamp(-100.0, 100.0), y.clamp(-100.0, 100.0))
+        }
+    }
 }
-
 /// Open a file's containing folder in the OS file manager, reporting errors
 /// as a toast.
 pub fn reveal_path(app: &mut crate::app::LanLinkApp, path: &std::path::Path) {
@@ -371,7 +369,14 @@ pub fn short_id(id: &str) -> String {
         id.to_string()
     } else {
         let head: String = id.chars().take(6).collect();
-        let tail: String = id.chars().rev().take(4).collect::<String>().chars().rev().collect();
+        let tail: String = id
+            .chars()
+            .rev()
+            .take(4)
+            .collect::<String>()
+            .chars()
+            .rev()
+            .collect();
         format!("{head}…{tail}")
     }
 }
@@ -384,7 +389,10 @@ mod tests {
     fn sanitizes_dangerous_names() {
         assert_eq!(sanitize_file_name("../../etc/passwd"), "passwd");
         assert_eq!(sanitize_file_name("C:\\Windows\\evil.exe"), "evil.exe");
-        assert_eq!(sanitize_file_name("a<b>c:d\"e|f?g*h.txt"), "a_b_c_d_e_f_g_h.txt");
+        assert_eq!(
+            sanitize_file_name("a<b>c:d\"e|f?g*h.txt"),
+            "a_b_c_d_e_f_g_h.txt"
+        );
         assert_eq!(sanitize_file_name("CON"), "_CON");
         assert_eq!(sanitize_file_name("con.txt"), "_con.txt");
         assert_eq!(sanitize_file_name("nul"), "_nul");
@@ -392,7 +400,10 @@ mod tests {
         assert_eq!(sanitize_file_name("normal.txt."), "normal.txt");
         assert_eq!(sanitize_file_name("  "), "file");
         assert_eq!(sanitize_file_name(".."), "file");
-        assert_eq!(sanitize_file_name("report (final).pdf"), "report (final).pdf");
+        assert_eq!(
+            sanitize_file_name("report (final).pdf"),
+            "report (final).pdf"
+        );
     }
 
     #[test]
@@ -416,22 +427,34 @@ mod tests {
 
     #[test]
     fn maps_important_keys() {
-        assert_eq!(keycode_from_egui(egui::Key::A), Some(KeyCode::A));
-        assert_eq!(keycode_from_egui(egui::Key::Num7), Some(KeyCode::Digit7));
-        assert_eq!(keycode_from_egui(egui::Key::Enter), Some(KeyCode::Enter));
-        assert_eq!(keycode_from_egui(egui::Key::Questionmark), Some(KeyCode::Slash));
-        assert_eq!(keycode_from_egui(egui::Key::Backtick), Some(KeyCode::Backquote));
-        assert_eq!(keycode_from_egui(egui::Key::OpenBracket), Some(KeyCode::BracketLeft));
-        assert_eq!(keycode_from_egui(egui::Key::Escape), Some(KeyCode::Escape));
+        assert_eq!(keycode_from_key("a"), Some(KeyCode::A));
+        assert_eq!(keycode_from_key("A"), Some(KeyCode::A));
+        assert_eq!(keycode_from_key("7"), Some(KeyCode::Digit7));
+        assert_eq!(keycode_from_key("enter"), Some(KeyCode::Enter));
+        assert_eq!(keycode_from_key("?"), Some(KeyCode::Slash));
+        assert_eq!(keycode_from_key("`"), Some(KeyCode::Backquote));
+        assert_eq!(keycode_from_key("["), Some(KeyCode::BracketLeft));
+        assert_eq!(keycode_from_key("escape"), Some(KeyCode::Escape));
     }
 
     #[test]
     fn wheel_units_become_notches() {
-        use egui::{vec2, MouseWheelUnit};
-        assert_eq!(wheel_notches(MouseWheelUnit::Line, vec2(1.0, -3.0)), (1.0, -3.0));
-        assert_eq!(wheel_notches(MouseWheelUnit::Point, vec2(40.0, -80.0)), (1.0, -2.0));
-        assert_eq!(wheel_notches(MouseWheelUnit::Page, vec2(500.0, -600.0)), (100.0, -100.0));
-        assert_eq!(wheel_notches(MouseWheelUnit::Line, vec2(0.0, 0.0)), (0.0, 0.0));
+        use gpui_kit::ScrollDelta;
+        assert_eq!(
+            wheel_notches(&ScrollDelta::Lines(gpui_kit::point(1.0, -3.0))),
+            (1.0, -3.0)
+        );
+        assert_eq!(
+            wheel_notches(&ScrollDelta::Pixels(gpui_kit::point(
+                gpui_kit::px(40.0),
+                gpui_kit::px(-80.0)
+            ))),
+            (1.0, -2.0)
+        );
+        assert_eq!(
+            wheel_notches(&ScrollDelta::Lines(gpui_kit::point(0.0, 0.0))),
+            (0.0, 0.0)
+        );
     }
 
     #[test]
@@ -448,18 +471,15 @@ mod tests {
 
     #[test]
     fn protocol_modifier_mapping() {
-        let m = egui::Modifiers {
+        let m = gpui_kit::Modifiers {
             shift: true,
-            ctrl: true,
+            control: true,
             alt: false,
-            mac_cmd: false,
-            command: true,
+            platform: false,
+            function: false,
         };
         let p = protocol_modifiers(&m);
         assert!(p.shift && p.ctrl && !p.alt);
-        #[cfg(not(target_os = "windows"))]
-        assert!(p.meta);
-        #[cfg(target_os = "windows")]
         assert!(!p.meta);
     }
 }

@@ -1,9 +1,7 @@
 //! Application state and controller: owns the persisted store, the Tokio
 //! runtime, the network node and all short-lived UI state.
 
-use crate::theme;
 use crate::util;
-use eframe::egui::{self, Context};
 use lanlink_core::store::Store;
 use lanlink_core::{
     spawn_node, AppearanceMode, Conversation, ConversationKind, DeliveryState, MessageBody,
@@ -226,28 +224,14 @@ pub struct LanLinkApp {
     pub remote: crate::remote::RemoteControl,
     /// LocalSend v2 compatibility state (separate from LanLink's paired peers).
     pub localsend: crate::localsend_ui::LocalSendUi,
-    /// Latest egui context, so lifecycle hooks can issue viewport commands
-    /// (always-on-top, focus, …) without threading `ctx` through every call.
-    pub egui_ctx: Option<Context>,
-    /// Palette/egui-theme currently applied (for live System-theme tracking).
-    pub applied_theme: Option<theme::AppliedTheme>,
     /// Selected tab in the settings modal.
     pub settings_tab: SettingsTab,
-    /// Caption dark/light value most recently applied natively (Windows).
-    pub native_titlebar_dark: Option<bool>,
-    /// Re-apply the caption once more on the next pass (after a host theme
-    /// change winit's WM_SETTINGCHANGE handler may have touched it).
-    pub titlebar_reapply: bool,
-    /// Host theme seen on the previous pass (`None` = unknown host theme).
-    pub last_host_theme: Option<Option<egui::Theme>>,
 }
 
 impl LanLinkApp {
-    pub fn new(cc: &eframe::CreationContext<'_>) -> anyhow::Result<Self> {
-        theme::install(&cc.egui_ctx);
-
-        let mut store = Store::open()
-            .map_err(|e| anyhow::anyhow!("无法打开本地数据目录：{e:#}"))?;
+    pub fn new() -> anyhow::Result<Self> {
+        let mut store =
+            Store::open().map_err(|e| anyhow::anyhow!("无法打开本地数据目录：{e:#}"))?;
         let self_id = store.identity.device_id();
         if self_id.is_empty() {
             anyhow::bail!("设备身份无效：无法计算设备 ID");
@@ -289,21 +273,6 @@ impl LanLinkApp {
         let selected_conv = store.sorted_conversations().first().map(|c| c.id.clone());
         let listen_port = store.settings.listen_port;
         let local_ip = util::local_ip();
-        // Apply the saved theme + appearance BEFORE the first frame is drawn.
-        let mut applied_theme = None;
-        theme::sync(
-            &cc.egui_ctx,
-            &store.settings.theme,
-            store.settings.appearance,
-            &mut applied_theme,
-        );
-        let host_theme = cc.egui_ctx.system_theme();
-        let titlebar_dark = theme::palette().dark;
-        let native_titlebar_dark = if crate::titlebar::apply(titlebar_dark) {
-            Some(titlebar_dark)
-        } else {
-            None
-        };
 
         let mut app = Self {
             rt,
@@ -338,12 +307,7 @@ impl LanLinkApp {
             transfers: Default::default(),
             remote: Default::default(),
             localsend: Default::default(),
-            egui_ctx: None,
-            applied_theme,
             settings_tab: SettingsTab::Appearance,
-            native_titlebar_dark,
-            titlebar_reapply: false,
-            last_host_theme: Some(host_theme),
         };
         crate::localsend_ui::startup(&mut app);
         Ok(app)
@@ -378,11 +342,11 @@ impl LanLinkApp {
         }
         let now = Instant::now();
         // Collapse identical toasts that are still on screen.
-        if let Some(existing) = self
-            .toasts
-            .iter_mut()
-            .find(|t| t.kind == kind && t.text == text && now.duration_since(t.created) < Duration::from_secs(2))
-        {
+        if let Some(existing) = self.toasts.iter_mut().find(|t| {
+            t.kind == kind
+                && t.text == text
+                && now.duration_since(t.created) < Duration::from_secs(2)
+        }) {
             existing.created = now;
             existing.ttl = kind.ttl();
             return;
@@ -435,7 +399,10 @@ impl LanLinkApp {
                 } else {
                     peer_name.to_string()
                 };
-                if existing.kind == ConversationKind::Direct && !title.is_empty() && existing.title != title {
+                if existing.kind == ConversationKind::Direct
+                    && !title.is_empty()
+                    && existing.title != title
+                {
                     existing.title = title;
                     true
                 } else {
@@ -469,12 +436,7 @@ impl LanLinkApp {
         // Leaving the remote view stops keyboard capture; the session stays
         // alive and can be resumed from the sidebar / header button.
         if let crate::remote::RemoteState::Controlling(sess) = &mut self.remote.state {
-            if sess.keyboard_active {
-                sess.keyboard_active = false;
-                if let Some(ctx) = &self.egui_ctx {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::IMEAllowed(false));
-                }
-            }
+            sess.keyboard_active = false;
         }
     }
 
@@ -482,20 +444,20 @@ impl LanLinkApp {
     // Event pump (called at the start of every frame)
     // -----------------------------------------------------------------------
 
-    pub fn pump(&mut self, ctx: &Context) {
+    pub fn pump(&mut self) {
         loop {
             match self.node_rx.try_recv() {
-                Ok(ev) => self.handle_node_event(ctx, ev),
+                Ok(ev) => self.handle_node_event(ev),
                 Err(_) => break,
             }
         }
         loop {
             match self.ui_rx.try_recv() {
-                Ok(msg) => self.handle_ui_msg(ctx, msg),
+                Ok(msg) => self.handle_ui_msg(msg),
                 Err(_) => break,
             }
         }
-        self.pump_background(ctx);
+        self.pump_background();
 
         let now = Instant::now();
         self.toasts
@@ -543,7 +505,7 @@ impl LanLinkApp {
         crate::localsend_ui::pump(self);
     }
 
-    fn handle_ui_msg(&mut self, ctx: &Context, msg: UiMsg) {
+    fn handle_ui_msg(&mut self, msg: UiMsg) {
         match msg {
             UiMsg::ChatSendFailed { peer_id, error } => {
                 // Keep the message Pending. Tell the user, but don't spam.
@@ -579,21 +541,22 @@ impl LanLinkApp {
                 Err(other) => crate::remote::handle_remote_ui_msg(self, other),
             },
         }
-        let _ = ctx;
     }
 
     // -----------------------------------------------------------------------
     // Node event handling
     // -----------------------------------------------------------------------
 
-    fn handle_node_event(&mut self, ctx: &Context, ev: NodeEvent) {
+    fn handle_node_event(&mut self, ev: NodeEvent) {
         match ev {
             NodeEvent::Listening { port } => {
                 self.listen_port = port;
                 if self.local_ip.is_none() {
                     self.local_ip = util::local_ip();
                 }
-                if port != self.store.settings.listen_port && self.store.settings.listen_port == DEFAULT_TCP_PORT {
+                if port != self.store.settings.listen_port
+                    && self.store.settings.listen_port == DEFAULT_TCP_PORT
+                {
                     // The preferred port was busy: keep showing the real one.
                 }
             }
@@ -637,10 +600,7 @@ impl LanLinkApp {
                 let queued_name = self.pairing_queue.back().map(|req| req.name.clone());
                 if first {
                     if let Some(name) = queued_name {
-                        self.push_toast(
-                            ToastKind::Info,
-                            format!("收到来自「{name}」的配对请求"),
-                        );
+                        self.push_toast(ToastKind::Info, format!("收到来自「{name}」的配对请求"));
                     }
                 }
             }
@@ -679,8 +639,12 @@ impl LanLinkApp {
                 self.selected_conv = Some(conv_id);
                 self.view = MainView::Chat;
                 self.scroll_to_bottom = true;
-                self.unread.remove(&Conversation::direct(&self.self_id, &peer_id, &name, 0).id);
-                self.push_toast(ToastKind::Success, format!("已与「{name}」完成配对，可以开始聊天了"));
+                self.unread
+                    .remove(&Conversation::direct(&self.self_id, &peer_id, &name, 0).id);
+                self.push_toast(
+                    ToastKind::Success,
+                    format!("已与「{name}」完成配对，可以开始聊天了"),
+                );
             }
             NodeEvent::PeerUnpaired { device_id, reason } => {
                 let name = self.peer_name(&device_id);
@@ -696,7 +660,8 @@ impl LanLinkApp {
                 // Stop anything tied to this peer (transfers / remote control).
                 self.on_peer_unpaired(&device_id);
                 if removed {
-                    let text = if reason == "对方解除了配对" || reason == "对方解除了配对。" {
+                    let text = if reason == "对方解除了配对" || reason == "对方解除了配对。"
+                    {
                         format!("对方已解除与「{name}」的配对。聊天记录已保留。")
                     } else if reason.is_empty() || reason == "已解除配对" {
                         format!("已解除与「{name}」的配对。聊天记录已保留。")
@@ -730,7 +695,12 @@ impl LanLinkApp {
                     },
                 );
                 let mut changed = false;
-                if let Some(peer) = self.store.peers.iter_mut().find(|p| p.device_id == device_id) {
+                if let Some(peer) = self
+                    .store
+                    .peers
+                    .iter_mut()
+                    .find(|p| p.device_id == device_id)
+                {
                     if !display_name.is_empty() && peer.name != display_name {
                         peer.name = display_name.clone();
                         changed = true;
@@ -754,7 +724,7 @@ impl LanLinkApp {
                 self.pairing_queue.retain(|p| p.device_id != device_id);
                 self.on_peer_offline(&device_id);
             }
-            NodeEvent::Message { from, message } => self.handle_message(ctx, &from, message),
+            NodeEvent::Message { from, message } => self.handle_message(&from, message),
             NodeEvent::Error { message } => {
                 self.manual_connecting = None;
                 self.push_toast(ToastKind::Error, message);
@@ -762,7 +732,7 @@ impl LanLinkApp {
         }
     }
 
-    fn handle_message(&mut self, ctx: &Context, from: &str, message: WireMessage) {
+    fn handle_message(&mut self, from: &str, message: WireMessage) {
         match message {
             WireMessage::Chat {
                 conversation,
@@ -772,7 +742,10 @@ impl LanLinkApp {
                 conversation_id: _,
                 message_id,
             } => {
-                if self.store.set_message_state(&message_id, DeliveryState::Delivered) {
+                if self
+                    .store
+                    .set_message_state(&message_id, DeliveryState::Delivered)
+                {
                     self.persist_state();
                 }
             }
@@ -782,12 +755,12 @@ impl LanLinkApp {
                 }
             }
             WireMessage::Pong { .. } => {}
-            other => self.handle_other_message(ctx, from, other),
+            other => self.handle_other_message(from, other),
         }
     }
 
     /// Route file-transfer / remote-control messages to their state machines.
-    fn handle_other_message(&mut self, _ctx: &Context, from: &str, message: WireMessage) {
+    fn handle_other_message(&mut self, from: &str, message: WireMessage) {
         let message = match crate::transfer::handle_transfer_message(self, from, message) {
             Ok(()) => return,
             Err(other) => other,
@@ -808,20 +781,16 @@ impl LanLinkApp {
         crate::transfer::on_peer_offline_transfer(self, device_id);
         crate::remote::on_peer_offline_remote(self, device_id);
     }
-    fn pump_background(&mut self, ctx: &Context) {
-        self.pump_remote(ctx);
+    fn pump_background(&mut self) {
+        self.pump_remote();
     }
 
     /// Send files dropped onto the window into the currently selected chat.
-    fn handle_dropped_files(&mut self, ctx: &Context) {
-        let dropped: Vec<std::path::PathBuf> = ctx.input(|i| {
-            i.raw
-                .dropped_files
-                .iter()
-                .map(|f| f.path().to_path_buf())
-                .filter(|p| !p.as_os_str().is_empty())
-                .collect()
-        });
+    pub fn handle_dropped_paths(&mut self, dropped: Vec<std::path::PathBuf>) {
+        let dropped: Vec<std::path::PathBuf> = dropped
+            .into_iter()
+            .filter(|p| !p.as_os_str().is_empty())
+            .collect();
         if dropped.is_empty() {
             return;
         }
@@ -848,7 +817,10 @@ impl LanLinkApp {
         let mut sent = 0usize;
         for path in dropped {
             if path.is_dir() {
-                self.push_toast(ToastKind::Warn, "拖入的内容包含文件夹，已忽略；目前只能发送文件。");
+                self.push_toast(
+                    ToastKind::Warn,
+                    "拖入的内容包含文件夹，已忽略；目前只能发送文件。",
+                );
                 continue;
             }
             crate::transfer::start_outgoing_file(self, conv.clone(), path);
@@ -863,7 +835,12 @@ impl LanLinkApp {
     // Chat
     // -----------------------------------------------------------------------
 
-    fn on_chat(&mut self, from: &str, conversation: Conversation, mut message: lanlink_core::ChatMessage) {
+    fn on_chat(
+        &mut self,
+        from: &str,
+        conversation: Conversation,
+        mut message: lanlink_core::ChatMessage,
+    ) {
         let mut conversation_added = false;
         if self.store.conversation(&conversation.id).is_none() {
             conversation_added = self.store.add_conversation(conversation.clone());
@@ -944,7 +921,10 @@ impl LanLinkApp {
             return;
         };
         if conv.kind == ConversationKind::Direct {
-            let peer = conv.other_members(&self.self_id).next().map(|s| s.to_string());
+            let peer = conv
+                .other_members(&self.self_id)
+                .next()
+                .map(|s| s.to_string());
             if let Some(peer) = peer {
                 if self.store.peer(&peer).is_none() {
                     self.push_toast(
@@ -1135,94 +1115,25 @@ impl LanLinkApp {
     // Settings
     // -----------------------------------------------------------------------
 
-    /// Reconcile the active palette + egui theme with settings and the host's
-    /// current light/dark theme. Called every pass, so `System` mode follows
-    /// host theme changes live.
-    pub fn sync_theme(&mut self, ctx: &Context) {
-        let (theme_id, appearance) = (
-            self.store.settings.theme.clone(),
-            self.store.settings.appearance,
-        );
-        let host = ctx.system_theme();
-        let host_changed = self
-            .last_host_theme
-            .map(|previous| previous != host)
-            .unwrap_or(false);
-        self.last_host_theme = Some(host);
-        let changed = theme::sync(ctx, &theme_id, appearance, &mut self.applied_theme);
-        let dark = theme::palette().dark;
-        if changed || host_changed {
-            // Re-assert the caption on the next pass too: winit's own
-            // WM_SETTINGCHANGE handler applies the *system* theme to the
-            // window even when the user pinned 浅色 / 深色, and can arrive a
-            // moment after our first update.
-            self.titlebar_reapply = true;
-        }
-        if changed || host_changed || self.native_titlebar_dark != Some(dark) {
-            // Windows: DwmSetWindowAttribute updates the caption immediately,
-            // focused or not. No-op on other platforms (egui/winit handles it).
-            if crate::titlebar::apply(dark) {
-                self.native_titlebar_dark = Some(dark);
-            }
-        }
-    }
-
-    /// Second caption update one frame after an appearance / host-theme change
-    /// (Windows); a no-op elsewhere.
-    fn reapply_native_titlebar(&mut self) {
-        if !self.titlebar_reapply {
-            return;
-        }
-        self.titlebar_reapply = false;
-        let dark = theme::palette().dark;
-        if crate::titlebar::apply(dark) {
-            self.native_titlebar_dark = Some(dark);
-        }
-    }
-
-    /// Set the appearance preference, apply it immediately and persist it.
-    pub fn set_appearance(&mut self, ctx: &Context, mode: AppearanceMode) {
+    /// Set the appearance preference and persist it. The GPUI view applies it
+    /// to the active theme immediately after calling this.
+    pub fn set_appearance(&mut self, mode: AppearanceMode) {
         if self.store.settings.appearance == mode {
             return;
         }
         self.store.settings.appearance = mode;
         self.persist_settings();
-        self.sync_theme(ctx);
     }
 
     /// Sidebar quick toggle: 跟随系统 → 浅色 → 深色 → 跟随系统.
-    pub fn cycle_appearance(&mut self, ctx: &Context) {
+    pub fn cycle_appearance(&mut self) -> AppearanceMode {
         let next = match self.store.settings.appearance {
             AppearanceMode::System => AppearanceMode::Light,
             AppearanceMode::Light => AppearanceMode::Dark,
             AppearanceMode::Dark => AppearanceMode::System,
         };
-        self.set_appearance(ctx, next);
-        let host_dark = theme::resolve_dark(AppearanceMode::System, ctx.system_theme());
-        let suffix = if next == AppearanceMode::System {
-            format!(
-                "（系统当前：{}）",
-                if host_dark { "深色" } else { "浅色" }
-            )
-        } else {
-            String::new()
-        };
-        self.push_toast(
-            ToastKind::Info,
-            format!("明暗模式：{}{suffix}", appearance_label(next)),
-        );
-    }
-
-    /// Switch the theme family, apply immediately and persist. Unknown ids
-    /// fall back to `pine`.
-    pub fn set_theme_family(&mut self, ctx: &Context, id: &str) {
-        let id = theme::ThemeId::from_id(id).id();
-        if self.store.settings.theme == id {
-            return;
-        }
-        self.store.settings.theme = id.to_string();
-        self.persist_settings();
-        self.sync_theme(ctx);
+        self.set_appearance(next);
+        next
     }
 
     pub fn open_settings(&mut self) {
@@ -1230,7 +1141,7 @@ impl LanLinkApp {
         self.settings_open = true;
     }
 
-    pub fn save_settings_draft(&mut self, ctx: &Context) {
+    pub fn save_settings_draft(&mut self) {
         let draft = self.settings_draft.clone();
         let name = draft.name.trim().to_string();
         if name.is_empty() {
@@ -1242,8 +1153,7 @@ impl LanLinkApp {
             return;
         }
         let name_changed = name != self.store.settings.name;
-        let localsend_changed =
-            draft.localsend_enabled != self.store.settings.localsend_enabled;
+        let localsend_changed = draft.localsend_enabled != self.store.settings.localsend_enabled;
         self.store.settings.name = name.clone();
         self.store.settings.video_fps = draft.fps.clamp(3, 20);
         self.store.settings.video_quality = draft.quality.clamp(30, 95);
@@ -1264,11 +1174,9 @@ impl LanLinkApp {
         } else {
             self.push_toast(ToastKind::Success, "设置已保存。");
         }
-        let _ = ctx;
     }
 
-    pub fn pick_download_dir(&mut self, ctx: &Context) {
-        let _ = ctx;
+    pub fn pick_download_dir(&mut self) {
         let current = self.store.download_dir();
         let mut dialog = rfd::FileDialog::new().set_title("选择文件保存位置");
         if current.is_dir() {
@@ -1311,52 +1219,11 @@ impl LanLinkApp {
     }
 }
 
-impl eframe::App for LanLinkApp {
-    /// Runs before every UI pass and also while the window is hidden (e.g.
-    /// minimized) if a repaint was requested. We use it to keep the window
-    /// visible while this machine is being controlled.
-    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        self.egui_ctx = Some(ctx.clone());
-        self.reapply_native_titlebar();
-        self.sync_theme(ctx);
-        crate::remote::ensure_host_visible(self, ctx);
-    }
-
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        let ctx = ui.ctx().clone();
-        self.egui_ctx = Some(ctx.clone());
-        // Palette/theme must be current before any widget is drawn.
-        self.sync_theme(&ctx);
-        self.pump(&ctx);
-        self.handle_dropped_files(&ctx);
-        ui::draw_app(self, ui, &ctx);
-
-        // Wake up regularly so background progress (file hashing, remote
-        // frames, toasts, peer discovery) is reflected without user input.
-        let delay = if self.view == MainView::Remote {
-            33
-        } else {
-            120
-        };
-        ctx.request_repaint_after(Duration::from_millis(delay));
-    }
-
-    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        theme::palette().bg.to_normalized_gamma_f32()
-    }
-
-    fn on_exit(&mut self) {
-        self.on_exit_cleanup();
-        self.node.shutdown();
-    }
-}
-
-use crate::ui;
-
 impl LanLinkApp {
-    fn on_exit_cleanup(&mut self) {
+    pub fn shutdown(&mut self) {
         crate::transfer::shutdown_transfers(self);
         crate::remote::shutdown_remote(self);
         crate::localsend_ui::shutdown(self);
+        self.node.shutdown();
     }
 }

@@ -2,59 +2,57 @@
 
 两台设备（macOS Apple Silicon + Windows）在同一个局域网里的聊天、文件互传和远程桌面，
 也可以和 iPhone 上的 LocalSend App 互传文件。
-**纯 Rust**（egui / eframe + tokio），没有 Electron、Node、WebView 或中心服务器；端到端加密，所有数据只在本机之间流动。
+**纯 Rust**（GPUI Kit / GPUI + tokio），没有 Electron、Node、WebView 或中心服务器；端到端加密，所有数据只在本机之间流动。
 
 > 当前版本 0.2.0，范围就是「两台个人设备、同一局域网」。Windows 上是主要验证平台；
-> macOS（arm64）已在 CI 的 `macos-15` runner 上编译并打包成功；尚未在 M1 真机运行验证，第一次在真机运行如遇问题请带日志反馈。
+> 本次 GPUI Kit UI 重做只在 Windows 11 上验证；macOS 15+（arm64）的构建待 CI / 真机复验。旧版 eframe 界面曾在 CI 的 `macos-15` runner 上完成编译与打包。
 
 仓库：<https://github.com/zunff/lanlink> ・ Windows 与 macOS（Apple Silicon）构建见 [Releases](https://github.com/zunff/lanlink/releases/latest)。
 
 ## 界面预览
 
-浅色 · 松烟（欢迎页与聊天）
+界面已用 **GPUI Kit** 重做：更窄的会话侧栏、一屏可读的聊天、图标化操作和更少的说明文字。
 
-![浅色松烟 · 欢迎页](docs/screenshots/welcome-light.png)
+浅色 · 松烟墨绿强调色
 
-![浅色松烟 · 聊天与文件传输](docs/screenshots/chat-light.png)
+![浅色聊天界面](docs/screenshots/chat-light.png)
 
-深色 · 松烟
+深色 · 松烟墨绿强调色
 
-![深色松烟 · 聊天与文件传输](docs/screenshots/chat-dark.png)
+![深色聊天界面](docs/screenshots/chat-dark.png)
 
-设置 → 外观：跟随系统 / 浅色 / 深色，以及 4 套主题
+设置（外观 / 通用 / 远程控制 / 网络与权限 / 关于）
 
 ![设置 · 外观](docs/screenshots/settings-appearance.png)
 
-![深色 · 松烟外观设置](docs/screenshots/theme-pine-dark.png)
+![连接设备](docs/screenshots/connect.png)
 
-![远程控制请求授权](docs/screenshots/remote-request.png)
-
-更多截图见 [docs/screenshots](docs/screenshots)：[海盐深色](docs/screenshots/theme-tide-dark.png)、[陶土浅色](docs/screenshots/theme-clay-light.png)、[石墨浅色](docs/screenshots/theme-graphite-light.png)、[配对请求](docs/screenshots/pairing-request.png)、[等待对方确认](docs/screenshots/pairing-waiting-light.png)。
+![新群聊](docs/screenshots/new-group.png)
 
 ## 应用图标
 
 ![应用图标 16–128 px 在深/浅背景上的预览](docs/icon-sizes.png)
 
-松烟绿底 + 双环印记。每个尺寸都由 `scripts/gen-icon.py` 按矢量几何原生渲染（8× 超采样），不是把一张大图缩小：16 px 标题栏、24/32 px 任务栏、Alt-Tab 和资源管理器里都能看清双环。Windows 的 `.ico`（16–256 px 共 9 个尺寸）已嵌入 exe，macOS 的 `.icns`（16–512 px）随 `.app` 分发；运行时窗口图标使用 256 px 母版。
+松烟绿底 + 双环印记。每个尺寸都由 `scripts/gen-icon.py` 按矢量几何原生渲染（8× 超采样），不是把一张大图缩小：16 px 标题栏、24/32 px 任务栏、Alt-Tab 和资源管理器里都能看清双环。Windows 的 `.ico`（16–256 px 共 9 个尺寸）已嵌入 exe，macOS 的 `.icns`（16–512 px）随 `.app` 分发。
 
 ## 功能
 
 - **文字消息**：私聊和群聊（当前只有两台设备，群聊的成员即这两台；可以建多个群）、送达回执、未读提示；对方离线时消息留在“发送中”，上线后自动重发。
 - **文件传输**：发送/接收进度、BLAKE3 完整性校验、自动保存到下载目录、发送/接收完成后可在文件管理器中定位；应用不重启时，连接断开会等待重连并从已收到的字节处续传。
-- **远程桌面**：对方逐次确认（允许控制 / 仅查看 / 拒绝）；被控端显示置顶的红色横幅并可「立即断开」；断线自动结束会话。
+- **远程桌面**：对方逐次确认（允许控制 / 仅查看 / 拒绝）；被控端显示红色横幅并可「立即断开」，Windows 下窗口会保持置顶；断线自动结束会话。
 - **发现与配对**：UDP 局域网广播自动发现；首次配对需要另一端在弹窗中确认并核对指纹。UDP 广播被防火墙挡住时，可输入对方的 `IP:端口` 手动连接。
 - **LocalSend 兼容（实验性）**：实现 LocalSend v2 协议，同一 Wi-Fi 下的 iPhone / iPad / Android 官方 LocalSend App 可以发现本机并互传文件，不需要在手机上安装 LanLink。每次接收都在本机弹窗确认；LocalSend 设备不会成为已配对设备。
 - **安全**：Noise XX 握手（X25519 + ChaCha20-Poly1305 + BLAKE2s），配对的公钥固定；未配对设备不能发消息、传文件或请求远控。解除配对会通知另一端。
-- **外观与主题**：4 套主题（**松烟 / 海盐 / 陶土 / 石墨**）× 浅色/深色；默认 **跟随主机明暗** 并在 Windows/macOS 主题变化时实时切换，也可在「设置 → 外观」或侧栏右下角的快捷按钮固定为浅色/深色。选择即时生效并自动保存。品牌与标题使用内置 Noto Serif SC，桌面端采用克制的编辑式排版、细线图标与安静中性色。
+- **外观**：浅色 / 深色 / 跟随系统；默认跟随系统明暗并在变化时实时切换，也可在「设置 → 外观」或侧栏顶部的图标按钮手动切换。选择即时生效并自动保存。界面使用 GPUI Kit 的组件与主题，保留松烟墨绿强调色；品牌使用内置 Noto Serif SC，正文使用 Noto Sans SC。旧版本设置的 `theme` 字段仍保留在配置文件中，但不再影响界面。
 
 ## 快速开始
 
 ### 环境
 
-- Windows 10/11 x64：Rust（rustup，stable）+ **Visual Studio Build Tools 的 C++ 生成工具与 Windows SDK**。
+- Windows 10/11 x64：**Rust 1.100+**（rustup，`stable-x86_64-pc-windows-msvc`）+ **Visual Studio Build Tools 的「使用 C++ 的桌面开发」与 Windows SDK**，并确保 **CMake 在 PATH 中**（Build Tools 自带，路径通常是 `...\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin`）。
   只装 Build Tools 即可，不必装 Visual Studio IDE，也不需要 VS Code 来编译。
-  （如果不想装 MSVC 工具链，也可以用 `stable-x86_64-pc-windows-gnu` + MinGW，但标准方案是 MSVC。）
-- macOS 12.3+（Apple Silicon）：Rust（rustup）+ Xcode Command Line Tools（`xcode-select --install`）。
+  GPUI Kit 目前只支持 MSVC 工具链。
+- macOS 15+（Apple Silicon）：Rust 1.100+（rustup）+ Xcode Command Line Tools（`xcode-select --install`）。GPUI Kit 当前要求 macOS 15 或更高版本。
 
 ### 构建与运行
 
@@ -103,24 +101,14 @@ UDP 广播不通时：在侧栏「手动连接」里输入对方的地址，例�
 - LocalSend 是**未配对设备**：不会写入已配对设备列表，不能打开 LanLink 会话、不能聊 LanLink 消息，也不能请求远程控制；它只能经本机用户确认后收发文件（以及发送文字消息）。
 - 当前未实现：PIN 配对、LocalSend 收藏设备/自动接受、反向下载链接、自定义端口。设置只在启动时读取。
 
-### 主题与明暗
+### 外观与明暗
 
-首次启动默认主题「松烟」、明暗模式「跟随系统」：跟随 Windows/macOS 的深浅色，系统切换时界面实时变化。
-打开「设置 → 外观」可以在四种主题间切换，每套主题都有完整的浅色与深色两套配色；也可以直接选「跟随系统 / 浅色 / 深色」。侧栏右下角的太阳/月亮/自动小按钮会按「跟随系统 → 浅色 → 深色」循环，快速预览。
-主题与明暗选择会立即应用到整个窗口并写入 `settings.json`（`theme`、`appearance` 字段），重启后保持。未知主题 ID 会回退到「松烟」，旧版本配置文件不需要手动迁移。
-
-主题一览：
-
-| 主题 | 气质 | 浅色 | 深色 |
-|---|---|---|---|
-| 松烟 `pine`（默认） | 墨绿 · 暖纸 | 暖纸底 + 墨绿点缀 | 墨绿黑底 + 灰绿点缀 |
-| 海盐 `tide` | 钢青 · 瓷白 | 冷瓷白 + 钢青 | 冷石墨蓝 + 灰蓝 |
-| 陶土 `clay` | 赭棕 · 奶油 | 奶油沙色 + 赭陶棕 | 暖棕黑 + 陶土橙 |
-| 石墨 `graphite` | 墨黑 · 素灰 | 素白 + 墨黑 | 近黑 + 暖白 |
+首次启动使用「跟随系统」：跟随 Windows / macOS 的深浅色，系统切换时界面实时变化。也可以直接选「跟随系统 / 浅色 / 深色」；侧栏顶部的太阳/月亮按钮按「跟随系统 → 浅色 → 深色」循环。
+选择会立即生效并写入 `settings.json` 的 `appearance` 字段，重启后保持。截图中的松烟墨绿强调色来自 GPUI Kit 主题上的一次自定义（`crates/app/src/theme.rs`）；不再提供旧版的 4 套自定义主题，旧配置里的 `theme` 字段只会被忽略。
 
 ### 远程控制
 
-在私聊顶部点「远程控制」→ 对方收到请求后选择「允许控制」或「仅查看」→ 被控端窗口会置顶并出现红色提示条；控制器可以看画面、移动鼠标、点击、滚轮和键盘输入，点击画面捕获键盘，`Esc` 释放键盘，「结束远控」随时退出。
+在私聊顶部点「远程控制」→ 对方收到请求后选择「允许控制」或「仅查看」→ 被控端窗口会出现红色提示条（Windows 下同时置顶）；控制器可以看画面、移动鼠标、点击、滚轮和键盘输入，点击画面捕获键盘，`Esc` 释放键盘，「结束远控」随时退出。
 每次请求都要对方重新同意，没有“永久允许”。
 
 权限说明：
@@ -165,6 +153,8 @@ cargo build -p lanlink-app
 - 剪贴板图片、消息撤回/编辑、已读回执、系统通知、自动更新、安装包签名等未做。
 - LocalSend 兼容使用默认 TCP/UDP `53317`（不支持自定义端口），暂不支持 PIN、收藏设备自动接收、反向下载链接；设备名、开关与下载目录修改后要重启才生效。它只解决文件互传，不能和 iPhone 聊天或远程控制。
 - macOS 的屏幕采集与输入路径用同一套 `xcap` / `enigo` 跨平台库实现，已在 Windows 机器上交叉 `cargo check --target aarch64-apple-darwin`，并在 GitHub Actions 的 `macos-15` arm64 runner 上完成 release 构建与 `.app` 打包；但尚未在 M1 真机实际跑完整流程；遇到问题请先确认屏幕录制/辅助功能授权。
+- 本次 GPUI Kit UI 重做只在 Windows 11 x64 上验证；macOS 15+（arm64）的构建与运行尚未复验。
+- GPUI 版远控目前转发鼠标、滚轮、物理键盘和 ASCII 字符；远控时的系统输入法组合输入与剪贴板快捷键桥接尚未迁移，后续补齐。
 
 ## 工程结构
 
@@ -178,9 +168,15 @@ crates/core/        lanlink-core：设备身份、Noise 传输、TCP/UDP 节点�
   tests/node_flow.rs 两个真实 TCP 节点的集成测试
   tests/localsend_flow.rs LocalSend 兼容层的回环 HTTPS 收发集成测试
 crates/platform/    lanlink-platform：xcap 抓主屏并编码 JPEG、enigo 注入鼠标键盘、权限与文件管理器辅助
-crates/app/         lanlink-app：egui 桌面界面与业务控制器（聊天、文件传输状态机、远控窗口）
-  src/localsend_ui.rs LocalSend 设备区、接收确认弹窗状态与事件泵
-docs/research/      API 调研速查（egui 0.38.1 / snow / xcap / enigo 等，以源码为准）
+crates/app/         lanlink-app：GPUI Kit 桌面界面与业务控制器（聊天、文件传输状态机、远控窗口）
+  src/main.rs        gpui-kit 启动与窗口选项
+  src/theme.rs       字体注册、明暗模式与松烟墨绿强调色
+  src/ui/mod.rs      新界面：侧栏、会话、消息、设置 / 弹窗、远控视图
+  src/native.rs      Windows 辅助（远控置顶、原生标题栏明暗同步）
+  src/transfer.rs    文件传输状态机
+  src/remote.rs      远控状态机
+  src/localsend_ui.rs LocalSend 状态与事件泵
+docs/research/      部分为旧 egui 版本的 API 调研记录（以当前源码为准）
 scripts/            Windows 防火墙规则、macOS 打包、双实例开发脚本
 packaging/macos/    Info.plist
 ```
@@ -191,7 +187,7 @@ packaging/macos/    Info.plist
 cargo test -p lanlink-core        # 协议、持久化、Noise 传输、双节点配对/聊天/自动重连
 cargo test -p lanlink-core --test localsend_flow -- --test-threads=1  # LocalSend 兼容闭环
 cargo test -p lanlink-platform    # 纯函数测试（尺寸换算、按键映射等）
-cargo test -p lanlink-app         # 应用层：文件名清洗、远控模态布局、状态机等
+cargo test -p lanlink-app         # 应用层：文件名清洗、键鼠映射等工具函数
 cargo check -p lanlink-app
 cargo build --release -p lanlink-app
 ```
@@ -200,22 +196,15 @@ cargo build --release -p lanlink-app
 核心测试不依赖屏幕，使用回环 TCP（随机端口，禁用 UDP 发现）；`localsend_flow` 使用回环 HTTPS，
 并会临时占用 LocalSend 的 UDP 发现端口 `53317`（建议加 `--test-threads=1` 运行）。
 
-### 本机验证记录（Windows 11 x64，2026-12-20）
+### 本机验证记录（Windows 11 x64，2026-12-23，GPUI Kit UI 重做）
 
-- 自动化测试（全部通过，0 failed）：`lanlink-core` 13 个单元测试 + 3 个双节点集成测试；`lanlink-platform` 27 个测试；`lanlink-app` 17 个单元测试（含 8 套调色板对比度、外观解析/主题回退、无头 egui 的远控授权模态与连续消息布局回归）。
-- 真实桌面双实例（两个隔离数据目录，手动连接 `127.0.0.1`）：配对等待提示 → 配对请求/接受/指纹 → 私聊「已送达」→ 群聊创建/未读/发送者名；发送 51 B 文本文件和 8,400,953 B 二进制文件，接收端文件 SHA-256 与源一致、BLAKE3 校验通过、界面状态为「已送达 · 对方校验通过」。
-- 远控：请求 → 授权模态（允许控制/仅查看/拒绝）→ 仅查看画面（工具栏分辨率/FPS/帧数）→ 被控端红色置顶横幅 → 被控端「立即断开」/主控端「结束远控」→ 双方状态清理与 toast；拒绝请求路径也验证。
-- 平台层：真实抓取主屏 1920×1080 得到完整帧并编码；真实注入做了「把光标移到原位」的验证（不改动桌面），键盘/点击未对活跃桌面做注入测试。
-- 交叉类型检查：`cargo check -p lanlink-core -p lanlink-platform --target aarch64-apple-darwin` 通过（macOS 分支仅检查，未实机运行）。
-- GitHub Actions：`windows-latest` 与 `macos-15`（arm64）job 均成功，macOS 的 `.app` 打包与 artifact 上传成功（未真机运行）。
-- 图标（v0.1.1）：从当前窗口读取到的 HICON 为 16×16 与 32×32，二者都已从新的 256 px 母版清晰缩放为双环（旧版 32 px 下只剩两个灰点）；`LanLink.exe` 的资源管理器图标也已从系统通用图标变为 LanLink 图标。多尺寸 `.ico`/`.icns` 经 Pillow 回读校验，16–512 px 齐全。
-- UI 第二轮：4 主题 × 浅/深共 8 套调色板全部完成并通过对比度单测；真实桌面实测了快捷切换（跟随系统 → 浅色 → 深色 → 跟随系统）、设置中的四张主题卡、外观落盘，以及第二轮重绘后的欢迎页、聊天（日期分隔/分组气泡/发送状态）、文件卡片、配对与远控授权模态、仅查看远控画面。
+- `cargo check -p lanlink-app`、`cargo test -p lanlink-app`（7 个测试通过）、`cargo build --release -p lanlink-app` 通过；本机为 Rust 1.100.1 + MSVC + GPUI Kit 1.1.0。本机 MSVC 的 `cl.exe` 在编译 `ring` 的调试记录时报 D8050，开发构建时用 `CARGO_PROFILE_DEV_DEBUG=0` 绕开。
+- 用合成 profile 启动真实窗口并截图核对：浅色 / 深色聊天页、设置的五个标签页、连接设备、新群聊；聊天消息覆盖日期分隔、文本气泡、过期文件卡、发送状态和未读徽标。截图见 `docs/screenshots/`。
+- 本次没有自动化点击测试；带新 UI 的双实例配对、真实文件传输、远控画面与输入、LocalSend 流程仍需要在 Windows 和 macOS 15+ 上真机验收。
+- 旧版 eframe 界面下完成的详细验证（Windows 双实例、LocalSend 回环、远控授权等）见 v0.2.0 的提交历史；本次重做没有复跑其中的 macOS 交叉检查。
+### LocalSend 兼容验证记录（Windows 11 x64，2026-12-22，UI 重做前）
 
-未在本轮实机验证的路径：macOS 真机完整流程；桌面端键盘/鼠标注入的端到端效果（依赖 enigo，单测与平台探针已覆盖映射/注入接口）；断线后续传；拖拽发送；系统文件管理器定位（平台函数只验证了缺失路径报错）。这些功能已实现，但请按自己的环境验收。
-
-### LocalSend 兼容验证记录（Windows 11 x64，2026-12-22）
-
-- `cargo test -p lanlink-core -- --test-threads=1`：13 个单元测试 + 4 个 `localsend_flow` 集成测试 + 3 个双节点测试全部通过；`cargo test -p lanlink-app`：17 个测试通过；`cargo check -p lanlink-core -p lanlink-app` 无错误。
+- 当时（旧 egui 界面）：`cargo test -p lanlink-core -- --test-threads=1`：13 个单元测试 + 4 个 `localsend_flow` 集成测试 + 3 个双节点测试全部通过；`cargo test -p lanlink-app`：17 个测试通过；`cargo check -p lanlink-core -p lanlink-app` 无错误。GPUI 重做后 app 测试变为 7 个工具函数测试（见上）。
 - `localsend_flow` 用真实的本机 HTTPS 监听跑了完整闭环：收到 `prepare-upload` 后先发出待确认请求（不会自动保存），确认后才写入接收目录，校验 SHA-256 后的文件内容一致；反向由 LanLink 发起时固定对端自签证书指纹，`SendStarted`/`SendProgress`/`SendDone` 事件齐全，接收端保存的字节与源文件一致。
 - 文字消息：接受一条 preview 携带正文的 LocalSend offer 后触发 `TextReceived`，不会生成 `.txt` 文件。
 - 用隔离的 `LANLINK_DATA_DIR` 启动 `lanlink.exe`：确认进程监听 TCP `53317` 与 UDP `53317`，数据目录生成 `localsend-cert.pem` / `localsend-key.pem`。
