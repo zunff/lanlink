@@ -4485,7 +4485,7 @@ dependencies = [
 
 [[package]]
 name = "lanlink-app"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "blake3",
@@ -4502,7 +4502,7 @@ dependencies = [
 
 [[package]]
 name = "lanlink-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "bincode",
@@ -4522,7 +4522,7 @@ dependencies = [
 
 [[package]]
 name = "lanlink-platform"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "core-foundation",

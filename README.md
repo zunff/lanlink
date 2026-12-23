@@ -4,7 +4,7 @@
 也可以和 iPhone 上的 LocalSend App 互传文件。
 **纯 Rust**（GPUI Kit / GPUI + tokio），没有 Electron、Node、WebView 或中心服务器；端到端加密，所有数据只在本机之间流动。
 
-> 当前版本 0.2.0，范围就是「两台个人设备、同一局域网」。Windows 上是主要验证平台；
+> 当前版本 0.3.0，范围就是「两台个人设备、同一局域网」。Windows 上是主要验证平台；
 > 本次 GPUI Kit UI 重做只在 Windows 11 上验证；macOS 15+（arm64）的构建待 CI / 真机复验。旧版 eframe 界面曾在 CI 的 `macos-15` runner 上完成编译与打包。
 
 仓库：<https://github.com/zunff/lanlink> ・ Windows 与 macOS（Apple Silicon）构建见 [Releases](https://github.com/zunff/lanlink/releases/latest)。
@@ -63,7 +63,7 @@ cargo build --release -p lanlink-app
 .\target\release\lanlink.exe
 ```
 
-不想自己编译的话，从 [Releases](https://github.com/zunff/lanlink/releases/latest) 下载：Windows 用 `LanLink.exe`（或带 README 的 zip），macOS（Apple Silicon）用 `LanLink-v0.2.0-macos-arm64.zip`。macOS 包是 ad-hoc 签名的 `.app`，首次打开若被 Gatekeeper 拦住请右键「打开」。
+不想自己编译的话，从 [Releases](https://github.com/zunff/lanlink/releases/latest) 下载：Windows 用 `LanLink.exe`（或带 README 的 zip），macOS（Apple Silicon）用 `LanLink-v0.3.0-macos-arm64.zip`。macOS 包是 ad-hoc 签名的 `.app`，首次打开若被 Gatekeeper 拦住请右键「打开」。
 
 ```bash
 # macOS：构建并打包成 dist/LanLink.app
