@@ -2684,7 +2684,10 @@ impl AppView {
                     .border_1()
                     .border_color(t.border)
                     .child(div().size(px(7.0)).flex_shrink_0().rounded_full().bg(dot))
-                    .child(div().text_sm().child(text))
+                    // `min_w_0` lets the text column shrink below its single-line
+                    // width so long Chinese/URL/error text wraps inside the
+                    // 360 px toast instead of painting past its right edge.
+                    .child(div().flex_1().min_w_0().text_sm().child(text))
                     .child(
                         Button::new(SharedString::from(format!("toast-close-{id}")))
                             .ghost()
