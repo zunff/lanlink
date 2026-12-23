@@ -1,31 +1,7 @@
 #!/usr/bin/env bash
-# Build LanLink on macOS (Apple Silicon / Intel) and wrap the binary in a .app.
-# Usage: bash scripts/package-macos.sh
+# 兼容旧入口：macOS 上构建并打包 dist/LanLink.app + 版本化 zip。
+# 真正的构建/打包/桌面副本刷新逻辑只有一份：scripts/release.py。
+# 用法：bash scripts/package-macos.sh [build 的额外参数，例如 --skip-tests]
 set -euo pipefail
-
 cd "$(dirname "$0")/.."
-
-echo "==> cargo build --release -p lanlink-app"
-cargo build --release -p lanlink-app
-
-APP="dist/LanLink.app"
-rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp target/release/lanlink "$APP/Contents/MacOS/lanlink"
-cp packaging/macos/Info.plist "$APP/Contents/Info.plist"
-cp crates/app/assets/icon/lanlink.icns "$APP/Contents/Resources/lanlink.icns"
-printf 'APPL????' > "$APP/Contents/PkgInfo"
-chmod +x "$APP/Contents/MacOS/lanlink"
-
-# Ad-hoc signature is enough to launch locally. macOS TCC permissions (Screen
-# Recording / Accessibility) are tied to the code signature: rebuilding with a
-# different ad-hoc signature may ask for permissions again. For day-to-day use,
-# sign with a stable local certificate or an Apple Developer ID.
-if command -v codesign >/dev/null 2>&1; then
-    codesign --force --deep --sign - "$APP" >/dev/null 2>&1 || \
-        echo "warning: ad-hoc codesign failed; the app is unsigned"
-fi
-
-echo "==> built $APP"
-echo "    first launch: open dist/LanLink.app   (or double-click in Finder)"
-echo "    macOS will ask for 屏幕录制 (host) and 辅助功能 (control) permissions."
+exec python3 scripts/release.py build "$@"

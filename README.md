@@ -70,6 +70,23 @@ bash scripts/package-macos.sh
 open dist/LanLink.app
 ```
 
+### 打包与发布（唯一入口）
+
+日常打包、更新桌面副本和发版都走 [`scripts/release.py`](scripts/release.py)（Python 3.10+，只用标准库），不要再手工复制 exe 或另造包名：
+
+```powershell
+# 测试 -> cargo release 构建一次 -> 刷新 dist\LanLink.exe（桌面快捷方式指向它）+ dist\README.md -> 生成版本化 zip
+python scripts/release.py build
+
+# 正式发布：自动更新版本号与发布说明引用 -> 同上构建/打包 -> chore(release) 提交 + tag -> push -> GitHub Release
+python scripts/release.py release 0.3.0 --title "LanLink v0.3.0 — GPUI 界面重做" --notes docs/releases/v0.3.0.md
+```
+
+- `dist/LanLink.exe`、`dist/LanLink-v<版本>-windows-x64.zip`、`dist/LanLink-v<版本>-macos-arm64.zip` 是本地唯一正式产物；Release 原样上传同一批文件并附带 SHA-256。
+- 发版前需要干净的 `main`、已登录的 `gh`、已提交的 `docs/releases/v<版本>.md`，并先关闭正在运行的 LanLink（Windows 会锁住 `dist/LanLink.exe`）。版本号由脚本统一写入 `Cargo.toml`、`Cargo.lock`、`README.md` 和 `packaging/macos/Info.plist`。
+- Windows 上默认等待本次提交的 CI 构建出 macOS arm64 包并一起上传；`--no-macos` 跳过，`--macos-zip PATH` 使用已有包，`--skip-tests` 仅限明确需要时。CI 成功但下载超时等情况可直接重跑同一命令续传。
+- 仓库内的 DSH skill [`.dsh/skills/lanlink-release/SKILL.md`](.dsh/skills/lanlink-release/SKILL.md) 记录了完整流程、失败续跑与发布后核对，agent 发版会按它执行。
+
 第一次启动 Windows 会弹出防火墙询问：请允许 **专用网络**。若当时点了取消或收不到连接，可在管理员 PowerShell 执行：
 
 ```powershell
@@ -77,7 +94,7 @@ pwsh -ExecutionPolicy Bypass -File scripts\allow-firewall.ps1
 ```
 
 （规则名 `LanLink (Private)`，只对指定 `lanlink.exe` 的专用网络入站放行；卸载：`Remove-NetFirewallRule -DisplayName 'LanLink (Private)'`。）
-CI（`.github/workflows/build.yml`）会在 `windows-latest` 和 `macos-15`（arm64）上运行核心测试、构建并上传产物；双平台构建均已通过。
+CI（`.github/workflows/build.yml`）在 `windows-latest` 和 `macos-15`（arm64）上调用同一个 `scripts/release.py build`，运行测试、构建并上传版本化 zip 作为 artifact；Windows 正式发布时脚本会下载本次提交的 macOS artifact 并上传到 GitHub Release。
 
 ### 第一次配对
 
@@ -177,7 +194,8 @@ crates/app/         lanlink-app：GPUI Kit 桌面界面与业务控制器（聊�
   src/remote.rs      远控状态机
   src/localsend_ui.rs LocalSend 状态与事件泵
 docs/research/      部分为旧 egui 版本的 API 调研记录（以当前源码为准）
-scripts/            Windows 防火墙规则、macOS 打包、双实例开发脚本
+scripts/            release.py（唯一打包/发布入口）、Windows 防火墙规则、双实例开发脚本
+.dsh/skills/        项目级 DSH skill，lanlink-release 记录打包与发版流程
 packaging/macos/    Info.plist
 ```
 

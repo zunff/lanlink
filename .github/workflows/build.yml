@@ -2,6 +2,8 @@ name: build
 
 on:
   push:
+    # 只由 main 的提交触发；发布时推送 tag 不会重复跑一遍。
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
@@ -14,8 +16,10 @@ jobs:
         include:
           - os: windows-latest
             artifact: lanlink-windows-x64
+            python: python
           - os: macos-15
             artifact: lanlink-macos-arm64
+            python: python3
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -24,35 +28,16 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
+      # 与本地发布共用同一个入口：测试 -> release 构建一次 -> dist 桌面副本 + 版本化 zip。
       # Core tests open real loopback TCP sockets; no GUI is needed.
-      - name: Core tests
-        run: cargo test -p lanlink-core
-
-      - name: Build app (release)
-        run: cargo build --release -p lanlink-app
-
-      - name: Package Windows
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force dist | Out-Null
-          Copy-Item target/release/lanlink.exe dist/LanLink.exe
-          Copy-Item README.md dist/README.md
-          Compress-Archive -Path dist/LanLink.exe, dist/README.md -DestinationPath lanlink-windows-x64.zip -Force
-
-      - name: Package macOS
-        if: runner.os == 'macOS'
-        run: |
-          bash scripts/package-macos.sh
-          ditto -c -k --sequesterRsrc --keepParent dist/LanLink.app lanlink-macos-arm64.zip
+      - name: Test, build and stage artifacts
+        run: ${{ matrix.python }} scripts/release.py build
 
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact }}
-          path: |
-            lanlink-windows-x64.zip
-            lanlink-macos-arm64.zip
-          if-no-files-found: ignore
+          path: dist/LanLink-v*.zip
+          if-no-files-found: error
 
   # The universal (Intel + Apple Silicon) macOS build is optional; this project
   # targets the user's M1 Mac, so the default job above uses macos-15 (arm64).
