@@ -118,40 +118,29 @@ impl IncomingTransfer {
 // Entry points
 // ---------------------------------------------------------------------------
 
-/// Native "pick files" dialog + start one outgoing transfer per chosen file.
-/// Called on the UI thread (rfd is blocking by design on desktop).
-pub fn pick_and_send_files(app: &mut LanLinkApp) {
-    let Some(conv_id) = app.selected_conv.clone() else {
-        return;
-    };
-    let Some(conv) = app.store.conversation(&conv_id).cloned() else {
-        return;
-    };
-    // Native file dialog. A testing hook allows automation to send files
-    // without driving the OS picker: set `LANLINK_TEST_SEND_FILES` to one or
-    // more `;`-separated absolute paths. It is inert unless the variable is set.
-    let paths: Vec<PathBuf> = match std::env::var("LANLINK_TEST_SEND_FILES") {
-        Ok(v) if !v.trim().is_empty() => v
-            .split(';')
-            .map(|s| s.trim())
-            .filter(|s| !s.is_empty())
-            .map(PathBuf::from)
-            .collect(),
-        _ => {
-            let mut dialog = rfd::FileDialog::new().set_title("选择要发送的文件");
-            let downloads = app.store.download_dir();
-            if downloads.is_dir() {
-                dialog = dialog.set_directory(&downloads);
-            }
-            match dialog.pick_files() {
-                Some(p) => p,
-                None => return,
-            }
+/// Await the native multi-file picker on a dialog thread. A testing hook allows
+/// automation to send files without driving the OS picker: set
+/// `LANLINK_TEST_SEND_FILES` to one or more `;`-separated absolute paths. It is
+/// inert unless the variable is set.
+pub async fn pick_files_to_send(start_dir: PathBuf) -> Option<Vec<PathBuf>> {
+    match std::env::var("LANLINK_TEST_SEND_FILES") {
+        Ok(v) if !v.trim().is_empty() => {
+            return Some(
+                v.split(';')
+                    .map(|s| s.trim())
+                    .filter(|s| !s.is_empty())
+                    .map(PathBuf::from)
+                    .collect(),
+            );
         }
-    };
-    if paths.is_empty() {
-        return;
+        _ => {}
     }
+    util::pick_files("选择要发送的文件", &start_dir).await
+}
+
+/// Start one outgoing transfer per chosen file, returning to the captured
+/// conversation after the dialog completes.
+pub fn send_picked_files(app: &mut LanLinkApp, conv: Conversation, paths: Vec<PathBuf>) {
     for path in paths {
         start_outgoing_file(app, conv.clone(), path);
     }

@@ -3,6 +3,7 @@
 use lanlink_core::*;
 use lanlink_core::identity::Identity;
 use std::time::Duration;
+use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 use tokio::time::timeout;
 
@@ -309,4 +310,63 @@ async fn trusted_peer_can_reconnect_after_our_peer_list_was_lost() {
     let (b_online, b_saw_request) = await_peer_online(&mut b, 5000).await;
     assert_eq!(b_online, id_a.device_id());
     assert!(!b_saw_request);
+}
+
+#[tokio::test]
+async fn background_reconnect_eof_for_paired_peer_is_not_a_pairing_rejection() {
+    // A trusts B and remembers an address that still completes the Noise
+    // handshake and reads A's PairRequest, but hangs up before PairAccept.
+    // This is a background reconnect of an already-paired peer, not a failed
+    // first-time pairing: it must not surface as PairingRejected / a toast.
+    use lanlink_core::transport::{encode_message, handshake, Role};
+
+    let id_a = Identity::generate().unwrap();
+    let id_b = Identity::generate().unwrap();
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let fake_addr = listener.local_addr().unwrap();
+    let fake_id_b = id_b.clone();
+    let fake = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let (mut rd, mut wr) = stream.into_split();
+        let channel = handshake(&fake_id_b, Role::Responder, &mut rd, &mut wr)
+            .await
+            .expect("fake trusted peer handshake");
+        let hello = WireMessage::Hello {
+            protocol: PROTOCOL_VERSION,
+            device_id: fake_id_b.device_id(),
+            name: "B".to_string(),
+        };
+        let hello = encode_message(&hello).unwrap();
+        channel.write_logical(&mut wr, &hello).await.unwrap();
+        let _a_hello = channel.read_logical(&mut rd).await.unwrap();
+        let _pair_request = channel.read_logical(&mut rd).await.unwrap();
+        drop(channel);
+        drop(rd);
+        drop(wr);
+    });
+
+    let mut a = spawn_with(
+        id_a,
+        "A",
+        vec![PeerConfig {
+            device_id: id_b.device_id(),
+            name: "B".to_string(),
+            public_key: id_b.public_key.clone(),
+            last_addr: Some(fake_addr),
+            paired_at_ms: 1,
+        }],
+    )
+    .await;
+    let _ = listen_port(&mut a).await;
+    timeout(Duration::from_secs(5), fake)
+        .await
+        .expect("fake peer timed out")
+        .expect("fake peer task");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    while let Ok(event) = a.events.try_recv() {
+        assert!(
+            !matches!(event, NodeEvent::PairingRejected { .. }),
+            "background reconnect of an already-paired peer must stay silent, got {event:?}"
+        );
+    }
 }

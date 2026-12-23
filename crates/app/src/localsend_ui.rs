@@ -338,44 +338,64 @@ fn display_name(alias: &str) -> String {
     }
 }
 
-/// Open the native file picker and offer the chosen files to a LocalSend
-/// device. The phone still has to accept the request in its own app.
-pub fn pick_and_send_files(app: &mut LanLinkApp, fingerprint: &str) {
-    let Some(handle) = app.localsend.handle.clone() else {
+/// Check that LocalSend can offer files to this target and return the folder
+/// the picker should start in.
+pub fn prepare_file_picker(app: &mut LanLinkApp, fingerprint: &str) -> Option<PathBuf> {
+    if app.localsend.handle.is_none() {
         app.push_toast(
             ToastKind::Warn,
             "LocalSend 兼容服务尚未启用；请先在设置 → 通用中开启并重启 LanLink。",
         );
+        return None;
+    }
+    if !app.localsend.devices.contains_key(fingerprint) {
+        app.push_toast(ToastKind::Warn, "这台 LocalSend 设备已离线，请刷新后再试。");
+        return None;
+    }
+    Some(app.store.download_dir())
+}
+
+/// Await the native multi-file picker off the GPUI thread. Tests can supply a
+/// `;`-separated list in `LANLINK_TEST_LOCALSEND_SEND_FILES` (inert otherwise).
+pub async fn pick_files_to_send(start_dir: PathBuf) -> Option<Vec<PathBuf>> {
+    match std::env::var("LANLINK_TEST_LOCALSEND_SEND_FILES") {
+        Ok(value) if !value.trim().is_empty() => {
+            return Some(
+                value
+                    .split(';')
+                    .map(|part| part.trim())
+                    .filter(|part| !part.is_empty())
+                    .map(PathBuf::from)
+                    .collect(),
+            );
+        }
+        _ => {}
+    }
+    crate::util::pick_files("选择要发送给 LocalSend 设备的文件", &start_dir).await
+}
+
+/// Offer the files chosen in the dialog to the LocalSend device. The phone
+/// still has to accept the request in its own app.
+pub fn send_picked_files(app: &mut LanLinkApp, fingerprint: &str, paths: Vec<PathBuf>) {
+    if paths.is_empty() {
+        return;
+    }
+    let Some(handle) = app.localsend.handle.clone() else {
+        app.push_toast(
+            ToastKind::Warn,
+            "LocalSend 兼容服务已停用，无法发送所选文件。",
+        );
         return;
     };
     let Some(seen) = app.localsend.devices.get(fingerprint) else {
-        app.push_toast(ToastKind::Warn, "这台 LocalSend 设备已离线，请刷新后再试。");
+        app.push_toast(
+            ToastKind::Warn,
+            "这台 LocalSend 设备已离线，所选文件没有发送。",
+        );
         return;
     };
     let target = seen.device.clone();
     let target_name = display_name(&target.alias);
-    let paths: Vec<PathBuf> = match std::env::var("LANLINK_TEST_LOCALSEND_SEND_FILES") {
-        Ok(value) if !value.trim().is_empty() => value
-            .split(';')
-            .map(|part| part.trim())
-            .filter(|part| !part.is_empty())
-            .map(PathBuf::from)
-            .collect(),
-        _ => {
-            let mut dialog = rfd::FileDialog::new().set_title("选择要发送给 LocalSend 设备的文件");
-            let downloads = app.store.download_dir();
-            if downloads.is_dir() {
-                dialog = dialog.set_directory(&downloads);
-            }
-            match dialog.pick_files() {
-                Some(paths) => paths,
-                None => return,
-            }
-        }
-    };
-    if paths.is_empty() {
-        return;
-    }
     let send_id = handle.send_files(target.clone(), paths);
     app.localsend.outgoing.insert(
         send_id,

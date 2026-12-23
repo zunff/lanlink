@@ -227,6 +227,15 @@ cargo build --release -p lanlink-app
 - 使用隔离的 `LANLINK_DATA_DIR` 以普通完整性级别启动真实窗口：`Shell_NotifyIconGetRect` 确认图标已注册在右下角通知区域；点击关闭后进程存活、主窗口隐藏且未销毁，随后左键托盘回调能恢复原窗口尺寸并置前；托盘「退出」命令让进程正常退出；缩到托盘后再次启动 exe，第二个进程自动退出并把第一个实例叫回前台，本机始终只有一个 LanLink 进程。`cargo check`、`scripts/release.py build`（含 core/app 测试）通过。
 - 右键弹出菜单的鼠标人工点选未自动化覆盖；其命令通道与左键/退出共用同一套轮询和退出路径。
 
+### 文件选择框闪退、重连提示与侧栏样式修复记录（Windows 11 x64，2026-12-24）
+
+- 根因：侧栏「发送」在 GPUI 点击回调仍持有 `App` 可变借用时直接调用同步 `rfd::FileDialog`。Windows 原生对话框在调用线程内泵消息，重入 GPUI 后触发 `RefCell already borrowed` panic。聊天附件、设置里的下载目录选择同样有此隐患。
+- 修复：所有原生文件/文件夹选择改走 `rfd::AsyncFileDialog`（`util::pick_files` / `util::pick_folder`），由独立线程运行 Windows 对话框，选中的路径回到 GPUI 前台更新后才修改状态。保留无对话框的自动化环境变量钩子。
+- 真机窗口验证（隔离 profile、普通完整性 debug 构建）：点击「发送」打开真实 `#32770` 原生文件框（标题「选择要发送给 LocalSend 设备的文件」），主进程保持存活；关闭对话框取消后主进程仍存活且响应正常；用确定性文件钩子再次点击，LocalSend 提交路径正常执行并显示结果提示，无 panic、无新增 stderr。该验证使用合成发现公告，不代表已完成真实 iPhone 的端到端文件落盘验收。
+- 重连提示：已配对设备的旧地址在 Noise 握手后、激活前断开时，节点原先每 4 秒后台自动重拨都会发出 `PairingRejected`，界面反复弹出「配对未完成」。现在仅对非已配对设备的失败发出该事件；已配对设备的后台重连断开只记 debug 日志。新增双节点回归测试（真实 Noise 握手后 EOF）确认不再发出 `PairingRejected`。
+- 左侧栏样式：LocalSend 状态点右对齐，设备行改为 28px 图标底块 + 中等字重名称 + `outline` 发送按钮，并补齐设备行悬停底色，与「附近设备」行的头像/配对按钮对齐。
+- `scripts/release.py build`：core 13 个单元测试 + `localsend_flow` 4 个 + `node_flow` 4 个、app 7 个测试全部通过。
+
 ### LocalSend 兼容验证记录（Windows 11 x64，2026-12-22，UI 重做前）
 
 - 当时（旧 egui 界面）：`cargo test -p lanlink-core -- --test-threads=1`：13 个单元测试 + 4 个 `localsend_flow` 集成测试 + 3 个双节点测试全部通过；`cargo test -p lanlink-app`：17 个测试通过；`cargo check -p lanlink-core -p lanlink-app` 无错误。GPUI 重做后 app 测试变为 7 个工具函数测试（见上）。

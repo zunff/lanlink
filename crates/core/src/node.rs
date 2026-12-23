@@ -834,6 +834,18 @@ impl Node {
                     device_id: state.peer_id,
                 });
             }
+        } else if self.peers.contains_key(&state.peer_id) {
+            // A stored peer that dropped during a background reconnect is not
+            // an unfinished pairing. It is already trusted and simply offline;
+            // the retry loop will try its last address again later. Emitting
+            // PairingRejected here would surface a "配对未完成" toast every
+            // AUTO_DIAL_INTERVAL for as long as that stale address keeps
+            // answering and closing.
+            tracing::debug!(
+                "background reconnect to paired peer {} closed before activation: {}",
+                state.peer_id,
+                error.as_deref().unwrap_or("连接已关闭")
+            );
         } else {
             self.emit(NodeEvent::PairingRejected {
                 device_id: state.peer_id,

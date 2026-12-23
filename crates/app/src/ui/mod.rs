@@ -742,6 +742,7 @@ impl AppView {
                 .gap(px(2.0))
                 .children(discovered.into_iter().map(|(device_id, name, addr)| {
                     let id = device_id.clone();
+                    let row_hover = t.sidebar_accent;
                     h_flex()
                         .w_full()
                         .gap_2()
@@ -749,6 +750,7 @@ impl AppView {
                         .px_2()
                         .py_2()
                         .rounded(px(8.0))
+                        .hover(move |style| style.bg(row_hover))
                         .child(Avatar::new().name(name.clone()).with_size(px(28.0)))
                         .child(
                             v_flex()
@@ -872,8 +874,9 @@ impl AppView {
                     h_flex()
                         .px_3()
                         .pt_4()
-                        .pb_1()
-                        .gap_2()
+                        .pb_2()
+                        .w_full()
+                        .justify_between()
                         .items_center()
                         .child(
                             div()
@@ -882,7 +885,13 @@ impl AppView {
                                 .text_color(t.muted_foreground)
                                 .child("手机传文件"),
                         )
-                        .child(div().size(px(6.0)).rounded_full().bg(localsend_dot)),
+                        .child(
+                            div()
+                                .size(px(6.0))
+                                .mr(px(2.0))
+                                .rounded_full()
+                                .bg(localsend_dot),
+                        ),
                 )
                 .child(if localsend_devices.is_empty() {
                     div()
@@ -897,23 +906,35 @@ impl AppView {
                         .gap(px(2.0))
                         .children(localsend_devices.into_iter().map(|(fingerprint, name)| {
                             let fp = fingerprint.clone();
+                            let row_hover = t.sidebar_accent;
                             h_flex()
                                 .w_full()
                                 .gap_2()
                                 .items_center()
                                 .px_2()
-                                .py_1()
+                                .py(px(5.0))
                                 .rounded(px(8.0))
+                                .hover(move |style| style.bg(row_hover))
                                 .child(
-                                    Icon::new(IconName::Smartphone)
-                                        .size(px(15.0))
-                                        .text_color(t.muted_foreground),
+                                    div()
+                                        .size(px(28.0))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .rounded(px(7.0))
+                                        .bg(t.sidebar_accent)
+                                        .child(
+                                            Icon::new(IconName::Smartphone)
+                                                .size(px(15.0))
+                                                .text_color(t.primary),
+                                        ),
                                 )
                                 .child(
                                     div()
                                         .flex_1()
                                         .min_w(px(0.0))
                                         .text_sm()
+                                        .font_weight(FontWeight::MEDIUM)
                                         .text_color(t.sidebar_foreground)
                                         .truncate()
                                         .child(name),
@@ -922,11 +943,33 @@ impl AppView {
                                     Button::new(SharedString::from(format!(
                                         "ls-send-{fingerprint}"
                                     )))
-                                    .ghost()
+                                    .outline()
                                     .xsmall()
                                     .label("发送")
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        localsend_ui::pick_and_send_files(&mut this.app, &fp);
+                                        let Some(start_dir) =
+                                            localsend_ui::prepare_file_picker(&mut this.app, &fp)
+                                        else {
+                                            cx.notify();
+                                            return;
+                                        };
+                                        let fingerprint = fp.clone();
+                                        cx.spawn(async move |this, cx| {
+                                            let Some(paths) =
+                                                localsend_ui::pick_files_to_send(start_dir).await
+                                            else {
+                                                return;
+                                            };
+                                            let _ = this.update(cx, |this, cx| {
+                                                localsend_ui::send_picked_files(
+                                                    &mut this.app,
+                                                    &fingerprint,
+                                                    paths,
+                                                );
+                                                cx.notify();
+                                            });
+                                        })
+                                        .detach();
                                         cx.notify();
                                     })),
                                 )
@@ -1398,8 +1441,31 @@ impl AppView {
                                     .icon(IconName::Paperclip)
                                     .tooltip("发送文件")
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        transfer::pick_and_send_files(&mut this.app);
-                                        cx.notify();
+                                        let Some(conv_id) = this.app.selected_conv.clone() else {
+                                            return;
+                                        };
+                                        let Some(conv) =
+                                            this.app.store.conversation(&conv_id).cloned()
+                                        else {
+                                            return;
+                                        };
+                                        let start_dir = this.app.store.download_dir();
+                                        cx.spawn(async move |this, cx| {
+                                            let Some(paths) =
+                                                transfer::pick_files_to_send(start_dir).await
+                                            else {
+                                                return;
+                                            };
+                                            let _ = this.update(cx, |this, cx| {
+                                                transfer::send_picked_files(
+                                                    &mut this.app,
+                                                    conv,
+                                                    paths,
+                                                );
+                                                cx.notify();
+                                            });
+                                        })
+                                        .detach();
                                     })),
                             )
                             .child(
@@ -2536,8 +2602,22 @@ impl AppView {
                                     .xsmall()
                                     .label("选择")
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.app.pick_download_dir();
-                                        cx.notify();
+                                        let current = this.app.store.download_dir();
+                                        cx.spawn(async move |this, cx| {
+                                            let Some(dir) = crate::util::pick_folder(
+                                                "选择文件保存位置",
+                                                &current,
+                                            )
+                                            .await
+                                            else {
+                                                return;
+                                            };
+                                            let _ = this.update(cx, |this, cx| {
+                                                this.app.apply_download_dir(dir);
+                                                cx.notify();
+                                            });
+                                        })
+                                        .detach();
                                     })),
                             )
                             .child(

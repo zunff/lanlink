@@ -381,6 +381,43 @@ pub fn short_id(id: &str) -> String {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Native file dialogs
+// ---------------------------------------------------------------------------
+
+/// Run the native multi-file picker without blocking GPUI's main thread.
+/// `rfd`'s synchronous picker pumps Windows messages on the calling thread,
+/// which re-enters GPUI while its `App` borrow is still active; the async
+/// dialog runs the OS dialog on its own thread and resolves on the foreground
+/// executor instead.
+pub async fn pick_files(
+    title: &str,
+    start_dir: &std::path::Path,
+) -> Option<Vec<std::path::PathBuf>> {
+    let mut dialog = rfd::AsyncFileDialog::new().set_title(title);
+    if start_dir.is_dir() {
+        dialog = dialog.set_directory(start_dir);
+    }
+    dialog.pick_files().await.map(|handles| {
+        handles
+            .into_iter()
+            .map(|file| file.path().to_path_buf())
+            .collect()
+    })
+}
+
+/// Async folder picker counterpart of [`pick_files`].
+pub async fn pick_folder(title: &str, start_dir: &std::path::Path) -> Option<std::path::PathBuf> {
+    let mut dialog = rfd::AsyncFileDialog::new().set_title(title);
+    if start_dir.is_dir() {
+        dialog = dialog.set_directory(start_dir);
+    }
+    dialog
+        .pick_folder()
+        .await
+        .map(|folder| folder.path().to_path_buf())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

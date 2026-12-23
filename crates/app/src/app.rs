@@ -1184,22 +1184,16 @@ impl LanLinkApp {
         }
     }
 
-    pub fn pick_download_dir(&mut self) {
-        let current = self.store.download_dir();
-        let mut dialog = rfd::FileDialog::new().set_title("选择文件保存位置");
-        if current.is_dir() {
-            dialog = dialog.set_directory(&current);
-        }
-        if let Some(dir) = dialog.pick_folder() {
-            self.store.settings.download_dir = Some(dir);
-            self.persist_settings();
-            self.push_toast(ToastKind::Success, "下载目录已更新。");
-            if self.store.settings.localsend_enabled {
-                self.push_toast(
-                    ToastKind::Info,
-                    "LocalSend 接收文件的保存目录将在重启 LanLink 后切换。",
-                );
-            }
+    /// Apply the folder selected by the async native picker in the UI.
+    pub fn apply_download_dir(&mut self, dir: std::path::PathBuf) {
+        self.store.settings.download_dir = Some(dir);
+        self.persist_settings();
+        self.push_toast(ToastKind::Success, "下载目录已更新。");
+        if self.store.settings.localsend_enabled {
+            self.push_toast(
+                ToastKind::Info,
+                "LocalSend 接收文件的保存目录将在重启 LanLink 后切换。",
+            );
         }
     }
 
