@@ -13,7 +13,8 @@ whenToUse: "当用户要求给 LanLink 打包、更新桌面快捷方式指向�
 | 位置 | 内容 | 谁维护 |
 |---|---|---|
 | `target/release/lanlink.exe`（macOS 为 `lanlink`） | cargo 的原始 release 输出 | 仅 `release.py` 构建一次 |
-| `dist/LanLink.exe` + `dist/README.md` | 桌面快捷方式实际启动的副本（本机快捷方式指向这里） | `release.py build` 原子替换 |
+| `dist/LanLink.exe` + `dist/README.md` | 桌面快捷方式实际启动的副本（固定相对路径，不随版本号变化） | `release.py build` 原子替换 |
+| 当前用户桌面 `LanLink.lnk` | 指向 `dist/LanLink.exe`、工作目录为 `dist` 的快捷方式 | 本地 Windows 的 `release.py build/release` 自动更新（CI 跳过） |
 | `dist/LanLink-v<版本>-windows-x64.zip` | 同一批 dist 副本 + README 打成的包 | `release.py` |
 | `dist/LanLink-v<版本>-macos-arm64.zip` | macOS 的 `.app`（macOS 本机构建，或 Windows 上拉取同提交 CI 的 `lanlink-macos-arm64` artifact） | `release.py` |
 | GitHub Release `v<版本>` | 原样上传上述 `LanLink.exe` 与版本化 zip；下载列表和 SHA-256 由脚本生成 | `release.py release` |
@@ -35,7 +36,7 @@ GitHub Actions 只负责构建测试和提供 macOS artifact，不再手工打�
 & <py> scripts/release.py build --skip-tests
 ```
 
-它会跑 `lanlink-core` 与 `lanlink-app` 测试，执行一次 `cargo build --release -p lanlink-app`，原子替换 `dist/LanLink.exe`/`README.md`，生成当前版本 zip，并打印每个产物的 SHA-256。不会提交、推送或碰 GitHub。`--dist-dir PATH` 可写到别的目录（试跑/CI 用）。
+它会跑 `lanlink-core` 与 `lanlink-app` 测试，执行一次 `cargo build --release -p lanlink-app`，原子替换 `dist/LanLink.exe`/`README.md`，生成当前版本 zip，并打印每个产物的 SHA-256。本地 Windows 还会把当前用户桌面的 `LanLink.lnk` 更新为指向 `dist/LanLink.exe`（`--no-shortcut` 可关闭；CI 或 `--dist-dir PATH` 试跑不会改快捷方式）。不会提交、推送或碰 GitHub。
 
 ## 正式发布（需要用户明确给出目标版本）
 
@@ -56,17 +57,18 @@ GitHub Actions 只负责构建测试和提供 macOS artifact，不再手工打�
 
 1. 预检：`main`、干净工作区、`gh auth`、`origin/main` 是 HEAD 祖先、本地/远端 tag 与 Release 不冲突、桌面 exe 未被占用、发布说明存在。
 2. 把 `0.3.0` 写进 `Cargo.toml`（workspace）、`Cargo.lock` 三个 lanlink 包、`README.md`（当前版本与示例包名）、`packaging/macos/Info.plist`（短版本 + `CFBundleVersion` 加 1）。不要手改这些版本字段。
-3. 测试 → release 构建一次 → 更新 `dist/LanLink.exe` 和 zip。
+3. 测试 → release 构建一次 → 更新 `dist/LanLink.exe` 和 zip；本地 Windows 同时把桌面 `LanLink.lnk` 指到该固定路径。
 4. 提交 `chore(release): v0.3.0`，创建附注 tag `v0.3.0`，推送 `main` 和 tag。
-5. 整理这次要上传的同一批 dist 资产：Windows 默认只有 `LanLink.exe` 与 `LanLink-v0.3.0-windows-x64.zip`；如果加了 `--fetch-macos`，会等待本次提交的 `build.yml` CI 成功，下载 `lanlink-macos-arm64` artifact，改名为 `dist/LanLink-v0.3.0-macos-arm64.zip` 一起上传；macOS 本机则直接用本地 `.app`。随后创建**草稿** Release，上传资产、写入说明与校验值，最后才设为 published + latest。
+5. 整理这次要上传的同一批 dist 资产：Windows 默认只有 `LanLink.exe` 与 `LanLink-v0.3.0-windows-x64.zip`；如果加了 `--fetch-macos`，会等待本次提交的 `build.yml` macOS job 成功（artifact 就绪即可，不等待同 run 的 Windows job），下载 `lanlink-macos-arm64` artifact，改名为 `dist/LanLink-v0.3.0-macos-arm64.zip` 一起上传；macOS 本机则直接用本地 `.app`。随后创建**草稿** Release，上传资产、写入说明与校验值，最后才设为 published + latest。
 6. 打印 Release URL、桌面副本路径、各资产大小和 SHA-256。
 
 常用选项：
 
-- Windows 默认只发布 Windows 产物（快且不依赖 macOS runner）。用户要求附带 macOS 包、且 CI 正常时，加 `--fetch-macos` 等待本次提交的 CI 并上传 `lanlink-macos-arm64` artifact。
+- Windows 默认只发布 Windows 产物（快且不依赖 macOS runner）。用户要求附带 macOS 包、且 CI 正常时，加 `--fetch-macos` 等待本次提交的 macOS job 完成并上传 `lanlink-macos-arm64` artifact。
 - `--macos-zip PATH`：改用已下载/已构建的 macOS arm64 zip（仍是同一提交的话），不再等待 CI。
 - `--ci-timeout SECONDS`：等待 macOS CI 的秒数，默认 1800。
 - `--skip-tests`：只限用户明确要求跳过；发版默认必须跑测试。
+- `--no-shortcut`：不在本机桌面创建/更新 `LanLink.lnk`（默认本地 Windows 会更新；CI 自动跳过）。
 - 不给 `--title` 时标题为 `LanLink v<版本>`；不给 `--notes` 时使用默认路径 `docs/releases/v<版本>.md`。
 
 发布说明模板：
@@ -98,9 +100,10 @@ GitHub Actions 只负责构建测试和提供 macOS artifact，不再手工打�
 ```powershell
 git status -sb
 git log -1 --oneline
-gh release view v0.3.0 --json isDraft,url,assets,body
+gh release view v0.4.0 --json isDraft,url,assets,body
 Get-FileHash dist\LanLink.exe -Algorithm SHA256
 Get-FileHash target\release\lanlink.exe -Algorithm SHA256   # 两者应相同
+$s=(New-Object -ComObject WScript.Shell).CreateShortcut("$([Environment]::GetFolderPath('Desktop'))\LanLink.lnk"); $s.TargetPath; $s.WorkingDirectory
 ```
 
 Release 必须是 `isDraft: false`，资产名与 `dist/` 中脚本生成的产物一致；Windows 资产的 SHA-256 应与脚本输出、Release 说明一致。只读检查或用户问「发了吗」时，用这些命令回答，不要触发构建或发布。

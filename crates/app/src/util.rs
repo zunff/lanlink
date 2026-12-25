@@ -338,6 +338,68 @@ pub fn protocol_modifiers(m: &gpui_kit::Modifiers) -> Modifiers {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Remote clipboard paste
+// ---------------------------------------------------------------------------
+
+/// Largest local clipboard text accepted for one remote paste. This is much
+/// smaller than the protocol message limit so a huge clipboard cannot queue
+/// millions of synthetic key events or stall the UI while pasting.
+pub const MAX_REMOTE_PASTE_BYTES: usize = 256 * 1024;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClipboardPasteError {
+    NoText,
+    TooLarge,
+    ContainsNul,
+}
+
+impl ClipboardPasteError {
+    pub fn user_message(self) -> &'static str {
+        match self {
+            ClipboardPasteError::NoText => "剪贴板里没有可粘贴的文本",
+            ClipboardPasteError::TooLarge => "剪贴板文本过大（最多 256 KB），请分段粘贴",
+            ClipboardPasteError::ContainsNul => "剪贴板文本包含无法粘贴的空字符",
+        }
+    }
+}
+
+/// Whether a keystroke is the plain paste shortcut that bridges the
+/// controller's clipboard to the remote desktop. Modified variants such as
+/// Ctrl+Shift+V stay forwarded to the host, so its own clipboard remains
+/// reachable through applications that support paste-as-plain-text.
+pub fn is_clipboard_paste_shortcut(key: &gpui_kit::Keystroke, is_mac: bool) -> bool {
+    if !key.key.eq_ignore_ascii_case("v")
+        || key.modifiers.shift
+        || key.modifiers.alt
+        || key.modifiers.function
+    {
+        return false;
+    }
+    let (secondary, other) = if is_mac {
+        (key.modifiers.platform, key.modifiers.control)
+    } else {
+        (key.modifiers.control, key.modifiers.platform)
+    };
+    secondary && !other
+}
+
+/// Validate text read from the local clipboard before sending it as a single
+/// reliable `InputEvent::Text`. Whitespace is preserved verbatim.
+pub fn prepare_clipboard_paste(text: Option<&str>) -> Result<String, ClipboardPasteError> {
+    let text = text.ok_or(ClipboardPasteError::NoText)?;
+    if text.is_empty() {
+        return Err(ClipboardPasteError::NoText);
+    }
+    if text.len() > MAX_REMOTE_PASTE_BYTES {
+        return Err(ClipboardPasteError::TooLarge);
+    }
+    if text.contains('\0') {
+        return Err(ClipboardPasteError::ContainsNul);
+    }
+    Ok(text.to_string())
+}
+
 /// Convert a GPUI scroll delta into LanLink "notches" (dy > 0 scrolls up).
 /// Wheel lines are already notches; pixel deltas (touchpads) use 40 px per
 /// notch, matching the previous egui mapping.
@@ -518,5 +580,41 @@ mod tests {
         let p = protocol_modifiers(&m);
         assert!(p.shift && p.ctrl && !p.alt);
         assert!(!p.meta);
+    }
+
+    #[test]
+    fn recognizes_plain_paste_shortcut_only() {
+        let key = |s| gpui_kit::Keystroke::parse(s).expect("valid test keystroke");
+        assert!(is_clipboard_paste_shortcut(&key("ctrl-v"), false));
+        assert!(is_clipboard_paste_shortcut(&key("cmd-v"), true));
+        assert!(!is_clipboard_paste_shortcut(&key("cmd-v"), false));
+        assert!(!is_clipboard_paste_shortcut(&key("ctrl-v"), true));
+        assert!(!is_clipboard_paste_shortcut(&key("ctrl-shift-v"), false));
+        assert!(!is_clipboard_paste_shortcut(&key("ctrl-alt-v"), false));
+        assert!(!is_clipboard_paste_shortcut(&key("v"), false));
+        assert!(!is_clipboard_paste_shortcut(&key("ctrl-c"), false));
+    }
+
+    #[test]
+    fn validates_remote_clipboard_text() {
+        use ClipboardPasteError::*;
+        assert_eq!(
+            prepare_clipboard_paste(Some("你好，远端\r\n")).as_deref(),
+            Ok("你好，远端\r\n")
+        );
+        assert_eq!(prepare_clipboard_paste(Some("   ")).as_deref(), Ok("   "));
+        assert_eq!(prepare_clipboard_paste(None).unwrap_err(), NoText);
+        assert_eq!(prepare_clipboard_paste(Some("")).unwrap_err(), NoText);
+        assert_eq!(
+            prepare_clipboard_paste(Some("a\0b")).unwrap_err(),
+            ContainsNul
+        );
+        let fits = "x".repeat(MAX_REMOTE_PASTE_BYTES);
+        assert!(prepare_clipboard_paste(Some(&fits)).is_ok());
+        let too_big = "x".repeat(MAX_REMOTE_PASTE_BYTES + 1);
+        assert_eq!(
+            prepare_clipboard_paste(Some(&too_big)).unwrap_err(),
+            TooLarge
+        );
     }
 }

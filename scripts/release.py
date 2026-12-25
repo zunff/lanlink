@@ -3,9 +3,10 @@
 
     python scripts/release.py build
         跑测试 -> release 构建一次 -> 刷新 dist/ 桌面副本 -> 生成版本化 zip。
-        只改本地产物，不提交、不推送、不碰 GitHub。
+        本地 Windows 构建还会更新桌面快捷方式，使其始终指向
+        dist/LanLink.exe 这个稳定路径。只改本地产物，不提交、不推送、不碰 GitHub。
 
-    python scripts/release.py release 0.3.0 --notes docs/releases/v0.3.0.md
+    python scripts/release.py release 0.4.0 --notes docs/releases/v0.4.0.md
         在上面全部动作之前自动更新版本号，之后提交版本提交、打 tag、推送，
         并把同一批 dist 产物发布为 GitHub Release。Windows 上默认只发布
         Windows 产物；加 --fetch-macos 会等待本次提交的 Actions 成功，下载
@@ -350,6 +351,70 @@ def copy_atomic(source: Path, destination: Path) -> None:
             temporary.unlink()
 
 
+def ensure_windows_shortcut(dist_dir: Path) -> Path | None:
+    """让桌面快捷方式指向稳定的 dist/LanLink.exe（不随版本号变化）。
+
+    只使用 Windows 自带的 WScript.Shell COM 对象，不引入第三方 Python 包。
+    CI 上没有桌面，调用方会跳过这里。
+    """
+    if os.name != "nt":
+        return None
+    target = (dist_dir / "LanLink.exe").resolve()
+    if not target.is_file():
+        raise ReleaseError(f"无法创建桌面快捷方式：找不到 {target}")
+    shell = shutil.which("powershell") or shutil.which("pwsh")
+    if not shell:
+        raise ReleaseError("无法创建桌面快捷方式：找不到 PowerShell。")
+    script = (
+        "$ErrorActionPreference='Stop';"
+        "$desktop=[Environment]::GetFolderPath('Desktop');"
+        "if(-not $desktop){throw 'Desktop folder not found'};"
+        "$path=Join-Path $desktop 'LanLink.lnk';"
+        "$shell=New-Object -ComObject WScript.Shell;"
+        "$link=$shell.CreateShortcut($path);"
+        "$link.TargetPath=$env:LANLINK_SHORTCUT_TARGET;"
+        "$link.WorkingDirectory=$env:LANLINK_SHORTCUT_WORKDIR;"
+        "$link.IconLocation=($env:LANLINK_SHORTCUT_TARGET + ',0');"
+        "$link.Description='LanLink';"
+        "$link.Save();"
+        "Write-Output $path"
+    )
+    env = os.environ.copy()
+    env["LANLINK_SHORTCUT_TARGET"] = str(target)
+    env["LANLINK_SHORTCUT_WORKDIR"] = str(target.parent)
+    result = run_cmd(
+        [shell, "-NoProfile", "-NonInteractive", "-Command", script],
+        env=env,
+        capture=True,
+        check=False,
+        show=False,
+    )
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout or "").strip()
+        raise ReleaseError(f"无法更新桌面快捷方式：{detail or f'exit {result.returncode}'}")
+    lines = [line.strip() for line in result.stdout.splitlines() if line.strip()]
+    shortcut = Path(lines[-1]) if lines else Path("LanLink.lnk")
+    info(f"桌面快捷方式已更新：{shortcut} -> {target}")
+    return shortcut
+
+
+def maybe_update_desktop_shortcut(dist_dir: Path, disabled: bool) -> None:
+    """本地 Windows 默认更新桌面快捷方式；CI / 自定义 dist 试跑目录不碰桌面。"""
+    if (
+        os.name != "nt"
+        or disabled
+        or os.environ.get("CI")
+        or os.environ.get("GITHUB_ACTIONS")
+        or dist_dir.resolve() != DIST.resolve()
+    ):
+        return
+    try:
+        ensure_windows_shortcut(dist_dir)
+    except ReleaseError as error:
+        # 快捷方式不是发布资产，失败时不要让已经成功的构建/发布中断。
+        warn(f"{error}；exe 仍在固定路径 {dist_dir / 'LanLink.exe'}")
+
+
 def run_tests(skip_tests: bool) -> None:
     if skip_tests:
         warn("已按 --skip-tests 跳过测试。")
@@ -480,6 +545,7 @@ def cmd_build(args: argparse.Namespace) -> int:
     info(f"构建完成：{version}")
     for asset in assets:
         info(f"  {asset}  sha256={sha256_file(asset)}")
+    maybe_update_desktop_shortcut(dist_dir, args.no_shortcut)
     return 0
 
 
@@ -506,6 +572,27 @@ def stage_macos_zip(source: Path, dist_dir: Path, version: str) -> Path:
     copy_atomic(source, target)
     remove_stale_archives(dist_dir, "LanLink-v*-macos-arm64.zip", target)
     return target
+
+
+def run_has_successful_macos_job(run_id: int) -> bool:
+    """Whether this run's macOS job already uploaded its artifact.
+
+    A matrix run is only marked successful after every OS finishes. Windows
+    can take much longer than macOS, but the macOS artifact is ready as soon as
+    its own job completes, so `--fetch-macos` does not need to wait for the
+    unrelated Windows job.
+    """
+    result = gh_capture(["run", "view", str(run_id), "--json", "jobs"], attempts=2)
+    try:
+        jobs = json.loads(result.stdout or "{}").get("jobs", [])
+    except json.JSONDecodeError as error:
+        raise ReleaseError(f"无法解析 run {run_id} 的 jobs：{error}") from error
+    return any(
+        "macos" in str(job.get("name", "")).lower()
+        and job.get("status") == "completed"
+        and job.get("conclusion") == "success"
+        for job in jobs
+    )
 
 
 def fetch_macos_artifact(
@@ -552,6 +639,24 @@ def fetch_macos_artifact(
             ]
             if successful:
                 success_run = int(successful[0]["databaseId"])
+                break
+            for run in runs:
+                run_id = int(run["databaseId"])
+                try:
+                    mac_ready = run_has_successful_macos_job(run_id)
+                except ReleaseError as error:
+                    # A transient jobs query failure should not throw away a
+                    # run that may finish on the next poll.
+                    info(f"暂时无法读取 run {run_id} 的 jobs：{short_error(error, 160)}")
+                    continue
+                if mac_ready:
+                    success_run = run_id
+                    info(
+                        f"macOS CI job 已成功（run {run_id}），开始下载 artifact，"
+                        "无需等待同一次运行的 Windows job。"
+                    )
+                    break
+            if success_run is not None:
                 break
             active = [run for run in runs if run.get("status") != "completed"]
             if not active:
@@ -850,6 +955,7 @@ def cmd_release(args: argparse.Namespace) -> int:
         bumped = bump_version_files(current, version)
     try:
         assets = build_and_stage(version, DIST, args.skip_tests)
+        maybe_update_desktop_shortcut(DIST, args.no_shortcut)
     except Exception:
         if bumped:
             warn("构建或打包失败，恢复被脚本改写的版本文件。")
@@ -949,9 +1055,9 @@ def build_parser() -> argparse.ArgumentParser:
             "示例：\n"
             "  python scripts/release.py build\n"
             "  python scripts/release.py build --skip-tests\n"
-            "  python scripts/release.py release 0.3.0 --title \"LanLink v0.3.0 — GPUI 界面重做\" "
-            "--notes docs/releases/v0.3.0.md\n"
-            "  python scripts/release.py release 0.3.0 --notes docs/releases/v0.3.0.md --fetch-macos\n"
+            "  python scripts/release.py release 0.4.0 --title \"LanLink v0.4.0 — 权限引导、远控免重复确认与设备地址\" "
+            "--notes docs/releases/v0.4.0.md\n"
+            "  python scripts/release.py release 0.4.0 --notes docs/releases/v0.4.0.md --fetch-macos\n"
         ),
     )
     sub = parser.add_subparsers(dest="command", required=True)
@@ -964,6 +1070,11 @@ def build_parser() -> argparse.ArgumentParser:
     build.add_argument(
         "--dist-dir",
         help="把桌面副本和 zip 写到别的目录（CI/试跑用；默认是仓库的 dist/）",
+    )
+    build.add_argument(
+        "--no-shortcut",
+        action="store_true",
+        help="不在本机桌面创建/更新 LanLink.lnk（CI 会自动跳过）",
     )
     build.set_defaults(func=cmd_build)
 
@@ -978,6 +1089,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="发布说明 Markdown 路径（默认 docs/releases/vX.Y.Z.md）；下载列表与 SHA-256 由脚本追加",
     )
     release.add_argument("--skip-tests", action="store_true", help="跳过测试（不建议）")
+    release.add_argument(
+        "--no-shortcut",
+        action="store_true",
+        help="不在本机桌面创建/更新 LanLink.lnk（CI 会自动跳过）",
+    )
     release.add_argument(
         "--fetch-macos",
         action="store_true",

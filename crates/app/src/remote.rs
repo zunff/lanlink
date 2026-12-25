@@ -21,6 +21,9 @@ pub struct IncomingRemoteRequest {
     pub peer_id: String,
     pub peer_name: String,
     pub received_at: Instant,
+    /// True when this request was auto-approved from a grant remembered for
+    /// this paired identity. Used only to choose the explanatory toast.
+    pub remembered: bool,
 }
 
 pub struct PendingFrame {
@@ -305,6 +308,7 @@ impl LanLinkApp {
         let Some(req) = self.remote.incoming.take() else {
             return;
         };
+        let remembered = req.remembered;
         match mode {
             None => {
                 self.send_reliable(
@@ -341,6 +345,24 @@ impl LanLinkApp {
                 ) {
                     self.push_toast(ToastKind::Warn, "无法回复对方：连接已断开。");
                     return;
+                }
+                // Only persist the grant after the acceptance was successfully
+                // queued. It lives on the paired peer record (device id/public
+                // key), so a later IP change does not invalidate it.
+                let grant_changed = match self
+                    .store
+                    .peers
+                    .iter_mut()
+                    .find(|peer| peer.device_id == req.peer_id)
+                {
+                    Some(peer) if peer.remote_access != Some(mode) => {
+                        peer.remote_access = Some(mode);
+                        true
+                    }
+                    _ => false,
+                };
+                if grant_changed {
+                    self.persist_peers();
                 }
                 let settings = self.store.settings.clone();
                 let stop = Arc::new(AtomicBool::new(false));
@@ -429,22 +451,84 @@ impl LanLinkApp {
                     last_restore_at: None,
                 });
 
-                self.push_toast(
-                    ToastKind::Success,
-                    if mode == RemoteMode::Control {
-                        format!(
-                            "已允许「{}」控制本机。窗口已置顶，可随时点击顶部红色横幅「立即断开」。",
-                            req.peer_name
-                        )
-                    } else {
-                        format!(
-                            "已允许「{}」查看本机屏幕（仅查看）。可随时点击顶部红色横幅「立即断开」。",
-                            req.peer_name
-                        )
-                    },
-                );
+                let what = if mode == RemoteMode::Control {
+                    "控制"
+                } else {
+                    "查看"
+                };
+                let message = if remembered {
+                    format!(
+                        "已按已记住的权限允许「{}」{what}本机，无需再次确认。可在 设置 → 远程控制 中撤销。",
+                        req.peer_name
+                    )
+                } else {
+                    format!(
+                        "已允许「{}」{what}本机，并记住此设备；以后请求会直接允许，可在 设置 → 远程控制 中撤销。",
+                        req.peer_name
+                    )
+                };
+                self.push_toast(ToastKind::Success, message);
             }
         }
+    }
+
+    /// Change the remembered remote-control grant for a paired device. This is
+    /// used by 设置 → 远程控制 to upgrade ViewOnly to Control or pre-authorize
+    /// a device without waiting for its next request.
+    pub fn set_remote_access(&mut self, device_id: &str, mode: RemoteMode) {
+        let name = self.peer_name(device_id);
+        let Some(peer) = self
+            .store
+            .peers
+            .iter_mut()
+            .find(|peer| peer.device_id == device_id)
+        else {
+            return;
+        };
+        if peer.remote_access == Some(mode) {
+            return;
+        }
+        peer.remote_access = Some(mode);
+        self.persist_peers();
+        let what = if mode == RemoteMode::Control {
+            "允许控制"
+        } else {
+            "仅允许查看"
+        };
+        self.push_toast(
+            ToastKind::Success,
+            format!("已为「{name}」记住远控权限：{what}。下次请求会直接允许。"),
+        );
+    }
+
+    /// Forget a device's remembered remote-control grant. If this machine is
+    /// currently being viewed/controlled by that device, that session is ended
+    /// as well so revocation takes effect immediately.
+    pub fn revoke_remote_access(&mut self, device_id: &str) {
+        let name = self.peer_name(device_id);
+        let Some(peer) = self
+            .store
+            .peers
+            .iter_mut()
+            .find(|peer| peer.device_id == device_id)
+        else {
+            return;
+        };
+        if peer.remote_access.take().is_none() {
+            return;
+        }
+        self.persist_peers();
+        let hosting_peer = matches!(
+            &self.remote.state,
+            RemoteState::Hosting(host) if host.peer_id == device_id
+        );
+        if hosting_peer {
+            self.stop_hosting(true, "被控端已撤销该设备的远控授权");
+        }
+        self.push_toast(
+            ToastKind::Info,
+            format!("已撤销「{name}」的远控授权；对方下次请求时需要重新确认。"),
+        );
     }
 
     /// Stop hosting (banner button, capture failure, RemoteEnd or disconnect).
@@ -641,16 +725,52 @@ fn on_remote_request(app: &mut LanLinkApp, from: &str, session_id: String) {
     }
 
     let peer_name = app.peer_name(from);
+    // A grant remembered for this authenticated paired device takes effect
+    // without a prompt, even if its IP changed since the last session. Never
+    // auto-approve when a required macOS permission is currently missing: show
+    // the normal request dialog so the user can fix it or reject.
+    if let Some(mode) = usable_remembered_grant(
+        app.store.peer(from).and_then(|peer| peer.remote_access),
+        &lanlink_platform::permission_status(),
+    ) {
+        app.remote.incoming = Some(IncomingRemoteRequest {
+            session_id,
+            peer_id: from.to_string(),
+            peer_name,
+            received_at: Instant::now(),
+            remembered: true,
+        });
+        app.respond_remote_request(Some(mode));
+        return;
+    }
     app.remote.incoming = Some(IncomingRemoteRequest {
         session_id,
         peer_id: from.to_string(),
         peer_name: peer_name.clone(),
         received_at: Instant::now(),
+        remembered: false,
     });
     app.push_toast(
         ToastKind::Info,
         format!("收到来自「{peer_name}」的远程控制请求，请在弹窗中选择是否允许。"),
     );
+}
+
+/// Whether a remembered grant can start hosting without another prompt. On
+/// Windows the permission fields are `None` (no gates). On macOS a missing
+/// Screen Recording switch always blocks; a missing Accessibility switch only
+/// blocks a full-control grant (ViewOnly needs only capture).
+fn host_session_usable_with(mode: RemoteMode, status: &lanlink_platform::PermissionStatus) -> bool {
+    status.can_capture_screen() && (mode == RemoteMode::ViewOnly || status.can_inject_input())
+}
+
+/// Return the remembered mode only when it can start right now; otherwise
+/// `None` means "show the confirmation dialog again".
+fn usable_remembered_grant(
+    grant: Option<RemoteMode>,
+    status: &lanlink_platform::PermissionStatus,
+) -> Option<RemoteMode> {
+    grant.filter(|mode| host_session_usable_with(*mode, status))
 }
 
 fn on_remote_response(
@@ -938,5 +1058,70 @@ pub fn shutdown_remote(app: &mut LanLinkApp) {
         if let Some(task) = host.task {
             task.abort();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lanlink_platform::PermissionStatus;
+
+    fn status(screen: Option<bool>, accessibility: Option<bool>) -> PermissionStatus {
+        PermissionStatus {
+            screen_recording: screen,
+            accessibility,
+            elevated: None,
+        }
+    }
+
+    #[test]
+    fn remembered_grant_auto_starts_without_asking_again() {
+        // Windows (None) and fully granted macOS can auto-start both modes.
+        for permissions in [status(None, None), status(Some(true), Some(true))] {
+            assert!(host_session_usable_with(RemoteMode::ViewOnly, &permissions));
+            assert!(host_session_usable_with(RemoteMode::Control, &permissions));
+        }
+        // View-only works without Accessibility, but full control does not.
+        let no_accessibility = status(Some(true), Some(false));
+        assert!(host_session_usable_with(
+            RemoteMode::ViewOnly,
+            &no_accessibility
+        ));
+        assert!(!host_session_usable_with(
+            RemoteMode::Control,
+            &no_accessibility
+        ));
+        // Without Screen Recording neither mode can start.
+        let no_capture = status(Some(false), Some(true));
+        assert!(!host_session_usable_with(RemoteMode::ViewOnly, &no_capture));
+        assert!(!host_session_usable_with(RemoteMode::Control, &no_capture));
+    }
+
+    #[test]
+    fn only_a_usable_remembered_grant_skips_the_prompt() {
+        let granted = status(Some(true), Some(true));
+        assert_eq!(usable_remembered_grant(None, &granted), None);
+        assert_eq!(
+            usable_remembered_grant(Some(RemoteMode::ViewOnly), &granted),
+            Some(RemoteMode::ViewOnly)
+        );
+        assert_eq!(
+            usable_remembered_grant(Some(RemoteMode::Control), &granted),
+            Some(RemoteMode::Control)
+        );
+        let view_only = status(Some(true), Some(false));
+        assert_eq!(
+            usable_remembered_grant(Some(RemoteMode::ViewOnly), &view_only),
+            Some(RemoteMode::ViewOnly)
+        );
+        assert_eq!(
+            usable_remembered_grant(Some(RemoteMode::Control), &view_only),
+            None
+        );
+        let no_capture = status(Some(false), Some(true));
+        assert_eq!(
+            usable_remembered_grant(Some(RemoteMode::Control), &no_capture),
+            None
+        );
     }
 }

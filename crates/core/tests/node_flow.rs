@@ -82,10 +82,11 @@ fn peer_of(identity: &Identity, name: &str) -> PeerConfig {
         public_key: identity.public_key.clone(),
         last_addr: None,
         paired_at_ms: 1,
+        remote_access: None,
     }
 }
 
-async fn await_peer_online(node: &mut TestNode, ms: u64) -> (DeviceId, bool) {
+async fn await_peer_online(node: &mut TestNode, ms: u64) -> (DeviceId, bool, std::net::SocketAddr) {
     let mut saw_pairing_request = false;
     let deadline = tokio::time::Instant::now() + Duration::from_millis(ms);
     loop {
@@ -93,8 +94,8 @@ async fn await_peer_online(node: &mut TestNode, ms: u64) -> (DeviceId, bool) {
         assert!(!remaining.is_zero(), "等待 PeerOnline 超时");
         match timeout(remaining, node.events.recv()).await {
             Ok(Some(NodeEvent::PeerOnline {
-                device_id, ..
-            })) => return (device_id, saw_pairing_request),
+                device_id, addr, ..
+            })) => return (device_id, saw_pairing_request, addr),
             Ok(Some(NodeEvent::PairingRequest { .. })) => saw_pairing_request = true,
             Ok(Some(_)) => {}
             Ok(None) => panic!("事件通道已关闭"),
@@ -108,7 +109,7 @@ async fn pairing_requires_local_acceptance_and_then_chat_flows() {
     let mut a = spawn("Windows 台式机", vec![]).await;
     let mut b = spawn("MacBook", vec![]).await;
     let b_port = listen_port(&mut b).await;
-    let _ = listen_port(&mut a).await;
+    let a_port = listen_port(&mut a).await;
 
     a.handle.connect(loopback(b_port));
 
@@ -141,10 +142,14 @@ async fn pairing_requires_local_acceptance_and_then_chat_flows() {
 
     b.handle.accept_pairing(conn_id);
 
-    let (a_online, _) = await_peer_online(&mut a, 5000).await;
+    let (a_online, _, a_peer_addr) = await_peer_online(&mut a, 5000).await;
     assert_eq!(a_online, b.id);
-    let (b_online, _) = await_peer_online(&mut b, 5000).await;
+    let (b_online, _, b_peer_addr) = await_peer_online(&mut b, 5000).await;
     assert_eq!(b_online, a.id);
+    // The responder only sees the initiator's ephemeral TCP source port; the
+    // Hello listen_port must still yield the initiator's real listening address.
+    assert_eq!(a_peer_addr, loopback(b_port));
+    assert_eq!(b_peer_addr, loopback(a_port));
 
     // The initiator saved the peer with the authenticated public key.
     let a_link = a.handle.link(&b.id).expect("A link to B");
@@ -252,12 +257,14 @@ async fn paired_peers_auto_accept_and_simultaneous_dials_converge() {
     a.handle.connect(loopback(b_port));
     b.handle.connect(loopback(a_port));
 
-    let (a_online, a_saw_request) = await_peer_online(&mut a, 8000).await;
+    let (a_online, a_saw_request, a_peer_addr) = await_peer_online(&mut a, 8000).await;
     assert_eq!(a_online, id_b.device_id());
     assert!(!a_saw_request, "already paired peers must not prompt");
-    let (b_online, b_saw_request) = await_peer_online(&mut b, 8000).await;
+    assert_eq!(a_peer_addr, loopback(b_port));
+    let (b_online, b_saw_request, b_peer_addr) = await_peer_online(&mut b, 8000).await;
     assert_eq!(b_online, id_a.device_id());
     assert!(!b_saw_request, "already paired peers must not prompt");
+    assert_eq!(b_peer_addr, loopback(a_port));
 
     // Let the duplicate-resolution settle, then confirm the surviving
     // connection works in both directions.
@@ -305,9 +312,9 @@ async fn trusted_peer_can_reconnect_after_our_peer_list_was_lost() {
     let _ = listen_port(&mut a).await;
 
     a.handle.connect(loopback(b_port));
-    let (a_online, _) = await_peer_online(&mut a, 5000).await;
+    let (a_online, _, _) = await_peer_online(&mut a, 5000).await;
     assert_eq!(a_online, id_b.device_id());
-    let (b_online, b_saw_request) = await_peer_online(&mut b, 5000).await;
+    let (b_online, b_saw_request, _) = await_peer_online(&mut b, 5000).await;
     assert_eq!(b_online, id_a.device_id());
     assert!(!b_saw_request);
 }
@@ -335,6 +342,7 @@ async fn background_reconnect_eof_for_paired_peer_is_not_a_pairing_rejection() {
             protocol: PROTOCOL_VERSION,
             device_id: fake_id_b.device_id(),
             name: "B".to_string(),
+            listen_port: fake_addr.port(),
         };
         let hello = encode_message(&hello).unwrap();
         channel.write_logical(&mut wr, &hello).await.unwrap();
@@ -354,6 +362,7 @@ async fn background_reconnect_eof_for_paired_peer_is_not_a_pairing_rejection() {
             public_key: id_b.public_key.clone(),
             last_addr: Some(fake_addr),
             paired_at_ms: 1,
+            remote_access: None,
         }],
     )
     .await;

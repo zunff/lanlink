@@ -21,14 +21,22 @@ const WINDOW_TITLE: &str = "LanLink · 内网互联";
 fn main() {
     // 已有实例（包括缩到托盘的）时，只把它叫回前台然后退出，避免第二个进程抢端口。
     #[cfg(target_os = "windows")]
-    let _single_instance = match single_instance::acquire_or_activate_existing() {
-        Ok(Some(guard)) => Some(guard),
-        Ok(None) => return,
-        Err(error) => {
-            eprintln!("[lanlink] 单实例检查失败，继续启动：{error}");
+    let _single_instance =
+        if cfg!(debug_assertions) && std::env::var_os("LANLINK_ALLOW_MULTI").is_some() {
+            // Development-only escape hatch used by scripts/dev-two-instances.ps1
+            // so two local profiles can be tested against each other. Release
+            // builds always enforce the single-instance guard.
             None
-        }
-    };
+        } else {
+            match single_instance::acquire_or_activate_existing() {
+                Ok(Some(guard)) => Some(guard),
+                Ok(None) => return,
+                Err(error) => {
+                    eprintln!("[lanlink] 单实例检查失败，继续启动：{error}");
+                    None
+                }
+            }
+        };
 
     gpui_kit::application()
         .with_assets(gpui_kit::assets::AllAssets)

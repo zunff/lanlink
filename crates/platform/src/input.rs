@@ -71,6 +71,54 @@ const WORKER_REPLY_TIMEOUT: Duration = Duration::from_secs(10);
 /// absurd/garbage deltas from the network).
 const MAX_WHEEL_STEPS_PER_EVENT: i32 = 100;
 
+/// Turn clipboard-style line endings into the single `\n` separator consumed
+/// by [`typing_parts`]. Without this, CRLF would type an extra return and a
+/// lone CR would reach the target as an unsupported Unicode control character.
+fn normalize_text_for_typing(text: &str) -> String {
+    let mut normalized = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\r' {
+            if chars.peek() == Some(&'\n') {
+                chars.next();
+            }
+            normalized.push('\n');
+        } else {
+            normalized.push(ch);
+        }
+    }
+    normalized
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum TypingPart<'a> {
+    Text(&'a str),
+    Return,
+    Tab,
+}
+
+/// Split normalized text into literal chunks and explicit Return/Tab keys.
+/// enigo's Windows `text()` emits both a physical Return/Tab and a Unicode
+/// packet for a newline/tab, so separators are typed separately here and only
+/// the literal chunks are passed to `text()`.
+fn typing_parts(normalized: &str) -> Vec<TypingPart<'_>> {
+    let mut parts = Vec::new();
+    for (line_index, line) in normalized.split('\n').enumerate() {
+        if line_index > 0 {
+            parts.push(TypingPart::Return);
+        }
+        for (piece_index, piece) in line.split('\t').enumerate() {
+            if piece_index > 0 {
+                parts.push(TypingPart::Tab);
+            }
+            if !piece.is_empty() {
+                parts.push(TypingPart::Text(piece));
+            }
+        }
+    }
+    parts
+}
+
 /// A unit of work for the input worker: an event plus a one-shot reply channel.
 struct Job {
     event: InputEvent,
@@ -331,12 +379,26 @@ fn dispatch(state: &mut WorkerState, event: &InputEvent) -> Result<(), String> {
             // enigo's text() enters arbitrary Unicode: on Windows as
             // KEYEVENTF_UNICODE packets (layout/IME independent, so Chinese
             // works directly), on macOS via CGEventKeyboardSetUnicodeString.
-            enigo.text(text).map_err(|e| {
-                format!(
-                    "failed to inject text ({} chars): {e}",
-                    text.chars().count()
-                )
-            })
+            // Send line breaks and tabs as single physical keys instead of
+            // letting enigo's text() also emit Unicode control packets.
+            let normalized = normalize_text_for_typing(text);
+            for part in typing_parts(&normalized) {
+                match part {
+                    TypingPart::Text(chunk) => enigo.text(chunk).map_err(|e| {
+                        format!(
+                            "failed to inject text ({} chars): {e}",
+                            text.chars().count()
+                        )
+                    })?,
+                    TypingPart::Return => enigo
+                        .key(Key::Return, Direction::Click)
+                        .map_err(|e| format!("failed to press Return while injecting text: {e}"))?,
+                    TypingPart::Tab => enigo
+                        .key(Key::Tab, Direction::Click)
+                        .map_err(|e| format!("failed to press Tab while injecting text: {e}"))?,
+                }
+            }
+            Ok(())
         }
     }
 }
@@ -1060,6 +1122,29 @@ mod tests {
             acc.abs() <= MAX_WHEEL_STEPS_PER_EVENT as f32 + 1e-3,
             "acc was {acc}"
         );
+    }
+
+    #[test]
+    fn text_is_split_into_literal_and_control_key_parts() {
+        let normalized = normalize_text_for_typing("第一行\r\n第二行\r第三行\tA");
+        assert_eq!(normalized, "第一行\n第二行\n第三行\tA");
+        assert_eq!(
+            typing_parts(&normalized),
+            vec![
+                TypingPart::Text("第一行"),
+                TypingPart::Return,
+                TypingPart::Text("第二行"),
+                TypingPart::Return,
+                TypingPart::Text("第三行"),
+                TypingPart::Tab,
+                TypingPart::Text("A"),
+            ]
+        );
+        assert_eq!(
+            typing_parts("a\n"),
+            vec![TypingPart::Text("a"), TypingPart::Return]
+        );
+        assert!(typing_parts("").is_empty());
     }
 
     /// End-to-end worker plumbing without touching the real mouse or keyboard:

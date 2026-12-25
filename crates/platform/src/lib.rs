@@ -37,7 +37,10 @@ mod permissions;
 pub use capture::{capture_primary_jpeg, CapturedFrame};
 pub use file_manager::open_in_file_manager;
 pub use input::inject;
-pub use permissions::{permission_status, request_permissions, PermissionStatus};
+pub use permissions::{
+    open_permission_settings, permission_status, request_permission, request_permissions,
+    PermissionKind, PermissionStatus,
+};
 
 /// Human-readable name of the capture + input backends compiled into this
 /// build. Shown in the app's about/diagnostics area.
@@ -59,6 +62,8 @@ mod api_contract {
         let _inject: fn(&InputEvent) -> anyhow::Result<()> = inject;
         let _status: fn() -> PermissionStatus = permission_status;
         let _request: fn() = request_permissions;
+        let _request_one: fn(PermissionKind) = request_permission;
+        let _open_settings: fn(PermissionKind) -> anyhow::Result<()> = open_permission_settings;
         let _backend: fn() -> &'static str = backend_name;
         let _open: fn(&std::path::Path) -> anyhow::Result<()> = open_in_file_manager;
 

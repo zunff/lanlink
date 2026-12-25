@@ -321,6 +321,23 @@ impl LanLinkApp {
         self.online.contains_key(device_id)
     }
 
+    /// Best address to show or dial for a paired device: the live connection's
+    /// listening address, falling back to the last authenticated address saved
+    /// on the peer record. The latter remains meaningful while the peer is
+    /// offline and UDP discovery is blocked.
+    pub fn peer_addr(&self, device_id: &str) -> Option<SocketAddr> {
+        self.online
+            .get(device_id)
+            .copied()
+            .or_else(|| self.store.peer(device_id).and_then(|peer| peer.last_addr))
+    }
+
+    pub fn peer_addr_text(&self, device_id: &str) -> String {
+        self.peer_addr(device_id)
+            .map(|addr| addr.to_string())
+            .unwrap_or_else(|| "未记录地址".to_string())
+    }
+
     pub fn peer_name(&self, device_id: &str) -> String {
         if let Some(p) = self.store.peer(device_id) {
             if !p.name.is_empty() {
@@ -437,6 +454,29 @@ impl LanLinkApp {
         // alive and can be resumed from the sidebar / header button.
         if let crate::remote::RemoteState::Controlling(sess) = &mut self.remote.state {
             sess.keyboard_active = false;
+        }
+    }
+
+    /// Return from chat/file transfer to the still-running remote session.
+    pub fn show_remote_view(&mut self) -> bool {
+        if !self.remote.is_controlling() {
+            return false;
+        }
+        self.view = MainView::Remote;
+        self.chat_input_focus = false;
+        true
+    }
+
+    /// Go back to the conversation without ending remote control. The video
+    /// stream and session stay alive; releasing keyboard capture ensures typing
+    /// in chat cannot be forwarded to the remote machine.
+    pub fn leave_remote_view(&mut self) {
+        if let crate::remote::RemoteState::Controlling(sess) = &mut self.remote.state {
+            sess.keyboard_active = false;
+        }
+        if self.remote.is_controlling() {
+            self.view = MainView::Chat;
+            self.chat_input_focus = true;
         }
     }
 

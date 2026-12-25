@@ -8,6 +8,8 @@
 //!   `None`. `request_permissions()` asks the system to show the prompts.
 //! * Other platforms: all fields are `None`, `request_permissions()` is a no-op.
 
+use anyhow::Result;
+
 /// Permission / privilege snapshot for the current process.
 ///
 /// `None` means "not applicable / not known on this platform", never "denied".
@@ -21,6 +23,60 @@ pub struct PermissionStatus {
     /// Windows: whether the process token is elevated (administrator).
     /// macOS: `None`.
     pub elevated: Option<bool>,
+}
+
+impl PermissionStatus {
+    /// Whether either macOS privacy gate is explicitly known to be closed.
+    /// `None` means "not applicable / unknown", so Windows never triggers the
+    /// macOS onboarding guide.
+    pub fn needs_onboarding(&self) -> bool {
+        self.screen_recording == Some(false) || self.accessibility == Some(false)
+    }
+
+    /// Capture is allowed when the platform has no gate (`None`) or the macOS
+    /// Screen Recording switch is on.
+    pub fn can_capture_screen(&self) -> bool {
+        self.screen_recording != Some(false)
+    }
+
+    /// Input injection is allowed when the platform has no gate (`None`) or
+    /// the macOS Accessibility switch is on.
+    pub fn can_inject_input(&self) -> bool {
+        self.accessibility != Some(false)
+    }
+}
+
+/// A macOS privacy permission shown in LanLink's onboarding / settings UI.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PermissionKind {
+    ScreenRecording,
+    Accessibility,
+    LocalNetwork,
+}
+
+impl PermissionKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            PermissionKind::ScreenRecording => "屏幕录制",
+            PermissionKind::Accessibility => "辅助功能",
+            PermissionKind::LocalNetwork => "本地网络",
+        }
+    }
+}
+
+/// System Settings deep link used by the macOS launcher. Kept outside the
+/// `cfg(target_os = "macos")` block so its exact anchors are covered by unit
+/// tests on every host.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn permission_settings_url(kind: PermissionKind) -> String {
+    let anchor = match kind {
+        PermissionKind::ScreenRecording => "Privacy_ScreenCapture",
+        PermissionKind::Accessibility => "Privacy_Accessibility",
+        // Apple does not document a stable deep link for every macOS release's
+        // Local Network pane; the privacy list is the reliable landing page.
+        PermissionKind::LocalNetwork => "Privacy",
+    };
+    format!("x-apple.systempreferences:com.apple.preference.security?{anchor}")
 }
 
 /// Snapshot the current permission/privilege state. Cheap; safe to call often
@@ -70,6 +126,36 @@ pub fn request_permissions() {
         macos::request();
     }
     // Windows: nothing to request.
+}
+
+/// Ask macOS for one specific permission. Unlike [`request_permissions`], this
+/// does not trigger the prompt for the other gate. Local Network has no public
+/// request API; callers should open its System Settings pane instead.
+pub fn request_permission(kind: PermissionKind) {
+    #[cfg(target_os = "macos")]
+    {
+        macos::request_one(kind);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = kind;
+    }
+}
+
+/// Open the exact macOS Privacy & Security pane for `kind`.
+///
+/// Returns an error on non-macOS hosts. The macOS implementation only launches
+/// System Settings and returns immediately; the user still flips the switch.
+pub fn open_permission_settings(kind: PermissionKind) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        macos::open_settings(kind)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = kind;
+        anyhow::bail!("系统权限设置仅适用于 macOS")
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -129,6 +215,7 @@ mod macos {
     use core_foundation::boolean::CFBoolean;
     use core_foundation::dictionary::{CFDictionary, CFDictionaryRef};
     use core_foundation::string::{CFString, CFStringRef};
+    use std::process::Command;
 
     #[link(name = "ApplicationServices", kind = "framework")]
     unsafe extern "C" {
@@ -155,15 +242,16 @@ mod macos {
         unsafe { AXIsProcessTrusted() != 0 }
     }
 
-    /// Trigger both system prompts. Neither call blocks on user interaction.
-    pub(super) fn request() {
-        // Screen Recording: shows the system prompt (or is a no-op if already
-        // granted), and adds the app to System Settings → Privacy & Security.
+    fn request_screen_recording() {
+        // Shows the system prompt (or is a no-op if already granted), and adds
+        // the app to System Settings → Privacy & Security → Screen Recording.
         // SAFETY: argument-less CoreGraphics call.
         unsafe {
             let _ = CGRequestScreenCaptureAccess();
         }
+    }
 
+    fn request_accessibility() {
         // Accessibility: AXIsProcessTrustedWithOptions with the
         // `kAXTrustedCheckOptionPrompt = true` pair shows the "allow app to
         // control this computer" prompt. Mirrors enigo 0.6.1's own
@@ -178,6 +266,34 @@ mod macos {
             let _ = AXIsProcessTrustedWithOptions(options.as_concrete_TypeRef());
         }
     }
+
+    /// Trigger both system prompts. Neither call blocks on user interaction.
+    pub(super) fn request() {
+        request_screen_recording();
+        request_accessibility();
+    }
+
+    pub(super) fn request_one(kind: super::PermissionKind) {
+        match kind {
+            super::PermissionKind::ScreenRecording => request_screen_recording(),
+            super::PermissionKind::Accessibility => request_accessibility(),
+            // No public request API. Opening the Local Network pane is the
+            // documented user flow on macOS 15+.
+            super::PermissionKind::LocalNetwork => {}
+        }
+    }
+
+    pub(super) fn open_settings(kind: super::PermissionKind) -> anyhow::Result<()> {
+        let url = super::permission_settings_url(kind);
+        let status = Command::new("open")
+            .arg(&url)
+            .status()
+            .map_err(|e| anyhow::anyhow!("无法打开系统设置：{e}"))?;
+        if !status.success() {
+            anyhow::bail!("系统设置没有接受「{}」的跳转链接", kind.label());
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -190,6 +306,49 @@ mod tests {
         assert_eq!(status.screen_recording, None);
         assert_eq!(status.accessibility, None);
         assert_eq!(status.elevated, None);
+        assert!(!status.needs_onboarding());
+        assert!(status.can_capture_screen());
+        assert!(status.can_inject_input());
+    }
+
+    #[test]
+    fn closed_permissions_are_reported_as_needing_attention() {
+        let denied = PermissionStatus {
+            screen_recording: Some(false),
+            accessibility: Some(true),
+            elevated: None,
+        };
+        assert!(denied.needs_onboarding());
+        assert!(!denied.can_capture_screen());
+        assert!(denied.can_inject_input());
+
+        let granted = PermissionStatus {
+            screen_recording: Some(true),
+            accessibility: Some(true),
+            elevated: None,
+        };
+        assert!(!granted.needs_onboarding());
+        assert!(granted.can_capture_screen());
+        assert!(granted.can_inject_input());
+    }
+
+    #[test]
+    fn permission_buttons_target_the_right_system_settings_panes() {
+        assert_eq!(
+            permission_settings_url(PermissionKind::ScreenRecording),
+            "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
+        );
+        assert_eq!(
+            permission_settings_url(PermissionKind::Accessibility),
+            "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+        );
+        assert_eq!(
+            permission_settings_url(PermissionKind::LocalNetwork),
+            "x-apple.systempreferences:com.apple.preference.security?Privacy"
+        );
+        assert_eq!(PermissionKind::ScreenRecording.label(), "屏幕录制");
+        assert_eq!(PermissionKind::Accessibility.label(), "辅助功能");
+        assert_eq!(PermissionKind::LocalNetwork.label(), "本地网络");
     }
 
     #[cfg(target_os = "windows")]
@@ -205,6 +364,12 @@ mod tests {
     #[test]
     fn windows_request_permissions_is_a_noop() {
         request_permissions();
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn permission_settings_are_macos_only() {
+        assert!(open_permission_settings(PermissionKind::Accessibility).is_err());
     }
 
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]

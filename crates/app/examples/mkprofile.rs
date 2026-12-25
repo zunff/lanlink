@@ -51,6 +51,7 @@ fn main() {
         // Unreachable local port: background dials fail quickly and quietly.
         last_addr: Some("127.0.0.1:47822".parse().unwrap()),
         paired_at_ms: now_ms(),
+        remote_access: None,
     };
     store.peers.clear();
     store.upsert_peer(peer);

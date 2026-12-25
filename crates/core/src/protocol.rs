@@ -10,7 +10,11 @@ use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Bumped whenever the wire format changes incompatibly.
-pub const PROTOCOL_VERSION: u32 = 1;
+///
+/// v2: `Hello` carries the sender's TCP listening port so an inbound peer can
+/// remember a reachable address instead of the connection's ephemeral source
+/// port.
+pub const PROTOCOL_VERSION: u32 = 2;
 
 /// Default TCP port for the encrypted peer connection.
 pub const DEFAULT_TCP_PORT: u16 = 47821;
@@ -165,12 +169,7 @@ pub struct ChatMessage {
 }
 
 impl ChatMessage {
-    pub fn new_text(
-        conversation_id: &str,
-        sender: &str,
-        sender_name: &str,
-        text: &str,
-    ) -> Self {
+    pub fn new_text(conversation_id: &str, sender: &str, sender_name: &str, text: &str) -> Self {
         Self {
             id: uuid::Uuid::new_v4().to_string(),
             conversation_id: conversation_id.to_string(),
@@ -189,8 +188,16 @@ pub struct PeerConfig {
     pub name: String,
     /// Lowercase hex of the 32-byte X25519 static public key.
     pub public_key: String,
+    /// The peer's last authenticated TCP **listening** address. Safe to dial
+    /// again after either device reconnects from a different source port.
     pub last_addr: Option<SocketAddr>,
     pub paired_at_ms: u64,
+    /// Remote-control permission remembered for this paired identity. Keyed by
+    /// the authenticated device/public key rather than `last_addr`, so a DHCP
+    /// address change does not make the user approve the same device again.
+    /// `None` means every request must be confirmed.
+    #[serde(default)]
+    pub remote_access: Option<RemoteMode>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -352,7 +359,10 @@ pub enum KeyCode {
 /// Mouse coordinates are normalized to 0.0..=1.0 over the captured monitor.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub enum InputEvent {
-    MouseMove { x: f32, y: f32 },
+    MouseMove {
+        x: f32,
+        y: f32,
+    },
     MouseButton {
         button: MouseButton,
         pressed: bool,
@@ -367,9 +377,14 @@ pub enum InputEvent {
         y: f32,
     },
     /// Press modifiers, click the main key, release modifiers.
-    KeyChord { key: KeyCode, modifiers: Modifiers },
+    KeyChord {
+        key: KeyCode,
+        modifiers: Modifiers,
+    },
     /// Literal text (IME commits, punctuation, any Unicode).
-    Text { text: String },
+    Text {
+        text: String,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -392,6 +407,8 @@ pub enum WireMessage {
         protocol: u32,
         device_id: DeviceId,
         name: String,
+        /// TCP port this device is listening on for new peer connections.
+        listen_port: u16,
     },
     PairRequest {
         name: String,
@@ -529,7 +546,10 @@ mod tests {
 
     #[test]
     fn fingerprint_groups() {
-        assert_eq!(format_fingerprint("a1b2c3d4e5f60718"), "A1B2 C3D4 E5F6 0718");
+        assert_eq!(
+            format_fingerprint("a1b2c3d4e5f60718"),
+            "A1B2 C3D4 E5F6 0718"
+        );
     }
 
     #[test]

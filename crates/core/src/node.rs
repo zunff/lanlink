@@ -14,7 +14,7 @@ use crate::transport::{self, Role};
 use anyhow::{anyhow, Context, Result};
 use std::collections::HashMap;
 use std::net::{Ipv4Addr, SocketAddr};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU16, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
@@ -108,26 +108,59 @@ impl NodeConfig {
 pub enum NodeEvent {
     /// TCP listener is bound; `port` is the actual port (may differ from the
     /// requested one when it was busy).
-    Listening { port: u16 },
+    Listening {
+        port: u16,
+    },
     /// A presence beacon was received (also emitted for already paired peers).
-    Discovered { device_id: DeviceId, name: String, addr: SocketAddr },
+    Discovered {
+        device_id: DeviceId,
+        name: String,
+        addr: SocketAddr,
+    },
     /// An unknown device wants to pair with us. Reply with
     /// `NodeHandle::accept_pairing(conn_id)` or `reject_pairing(conn_id)`.
-    PairingRequest { conn_id: u64, device_id: DeviceId, name: String, fingerprint: String },
+    PairingRequest {
+        conn_id: u64,
+        device_id: DeviceId,
+        name: String,
+        fingerprint: String,
+    },
     /// We sent a pair request and are waiting for the other side's user.
-    PairingSent { device_id: DeviceId, name: String },
-    PairingRejected { device_id: DeviceId, reason: String },
+    PairingSent {
+        device_id: DeviceId,
+        name: String,
+    },
+    PairingRejected {
+        device_id: DeviceId,
+        reason: String,
+    },
     /// A new peer was added to the trusted list; the app must persist it.
-    Paired { peer: PeerConfig },
+    Paired {
+        peer: PeerConfig,
+    },
     /// A peer was removed from the trusted list (locally or by the other side).
     /// The app must delete it from `store.peers`, mark it offline and stop any
     /// transfer / remote session with it. Chat history is kept.
-    PeerUnpaired { device_id: DeviceId, reason: String },
-    PeerOnline { device_id: DeviceId, name: String, addr: SocketAddr },
-    PeerOffline { device_id: DeviceId },
+    PeerUnpaired {
+        device_id: DeviceId,
+        reason: String,
+    },
+    PeerOnline {
+        device_id: DeviceId,
+        name: String,
+        addr: SocketAddr,
+    },
+    PeerOffline {
+        device_id: DeviceId,
+    },
     /// Reliable application message (chat, file protocol, remote control, ping).
-    Message { from: DeviceId, message: WireMessage },
-    Error { message: String },
+    Message {
+        from: DeviceId,
+        message: WireMessage,
+    },
+    Error {
+        message: String,
+    },
 }
 
 #[derive(Clone)]
@@ -246,6 +279,8 @@ struct ConnState {
 struct ConnContext {
     identity: Identity,
     name: Arc<Mutex<String>>,
+    /// Updated with the actual bound port after the TCP listener starts.
+    listen_port: Arc<AtomicU16>,
     conn_tx: mpsc::UnboundedSender<ConnEvent>,
 }
 
@@ -289,9 +324,11 @@ pub fn spawn_node(
     let (conn_tx, conn_rx) = mpsc::unbounded_channel();
     let local_id = config.identity.device_id();
     let name = Arc::new(Mutex::new(config.name.clone()));
+    let listen_port = Arc::new(AtomicU16::new(config.listen_port));
     let ctx = ConnContext {
         identity: config.identity.clone(),
         name: name.clone(),
+        listen_port,
         conn_tx: conn_tx.clone(),
     };
     let peers = config
@@ -357,6 +394,7 @@ impl Node {
             Err(e) => return Err(e).context("无法监听 TCP 端口"),
         };
         let port = listener.local_addr().context("读取监听地址失败")?.port();
+        self.ctx.listen_port.store(port, Ordering::Relaxed);
         self.emit(NodeEvent::Listening { port });
 
         let accept_ctx = self.ctx.clone();
@@ -492,6 +530,7 @@ impl Node {
                 public_key: hex::encode(state.public_key),
                 last_addr: Some(state.addr),
                 paired_at_ms: now_ms(),
+                remote_access: None,
             };
             self.peers.insert(peer.device_id.clone(), peer.clone());
             self.emit(NodeEvent::Paired { peer });
@@ -703,6 +742,7 @@ impl Node {
                         public_key: hex::encode(state.public_key),
                         last_addr: Some(state.addr),
                         paired_at_ms: now_ms(),
+                        remote_access: None,
                     };
                     self.peers.insert(peer.device_id.clone(), peer.clone());
                     self.emit(NodeEvent::Paired { peer });
@@ -891,6 +931,7 @@ async fn connection_task(stream: TcpStream, role: Role, ctx: ConnContext, manual
     let remote_addr = stream
         .peer_addr()
         .unwrap_or_else(|_| SocketAddr::from(([0, 0, 0, 0], 0)));
+    let remote_ip = remote_addr.ip();
     let (mut rd, mut wr) = stream.into_split();
 
     let channel = match timeout(
@@ -960,6 +1001,7 @@ async fn connection_task(stream: TcpStream, role: Role, ctx: ConnContext, manual
         protocol: PROTOCOL_VERSION,
         device_id: ctx.identity.device_id(),
         name: ctx.current_name(),
+        listen_port: ctx.listen_port.load(Ordering::Relaxed),
     };
     if let Err(e) = link.send(&hello).await {
         let _ = ctx.conn_tx.send(ConnEvent::ConnectFailed {
@@ -997,7 +1039,8 @@ async fn connection_task(stream: TcpStream, role: Role, ctx: ConnContext, manual
             protocol,
             device_id,
             name,
-        }) => (protocol, device_id, name),
+            listen_port,
+        }) => (protocol, device_id, name, listen_port),
         Ok(_) => {
             let _ = ctx.conn_tx.send(ConnEvent::ConnectFailed {
                 manual,
@@ -1017,7 +1060,7 @@ async fn connection_task(stream: TcpStream, role: Role, ctx: ConnContext, manual
             return;
         }
     };
-    let (remote_protocol, remote_device_id, remote_name) = remote_hello;
+    let (remote_protocol, remote_device_id, remote_name, remote_listen_port) = remote_hello;
     if remote_protocol != PROTOCOL_VERSION {
         let _ = ctx.conn_tx.send(ConnEvent::ConnectFailed {
             manual,
@@ -1027,6 +1070,20 @@ async fn connection_task(stream: TcpStream, role: Role, ctx: ConnContext, manual
         finish_writer(writer).await;
         return;
     }
+    if remote_listen_port == 0 || remote_ip.is_unspecified() {
+        let _ = ctx.conn_tx.send(ConnEvent::ConnectFailed {
+            manual,
+            error: "对端没有提供有效的监听地址".to_string(),
+        });
+        link.close();
+        finish_writer(writer).await;
+        return;
+    }
+    // `remote_addr` from the TCP socket is the peer's ephemeral *source* port.
+    // Keep its authenticated IP, but combine it with the listening port from
+    // Hello so both PairConfig and NodeEvent::PeerOnline carry an address that
+    // can be dialled again after this connection closes.
+    let remote_addr = SocketAddr::new(remote_ip, remote_listen_port);
     if remote_device_id != derived_id {
         let _ = ctx.conn_tx.send(ConnEvent::ConnectFailed {
             manual,

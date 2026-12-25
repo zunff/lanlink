@@ -26,6 +26,7 @@ use lanlink_core::{
     format_bytes, format_fingerprint, AppearanceMode, ChatMessage, Conversation, ConversationKind,
     DeliveryState, MessageBody,
 };
+use lanlink_platform::PermissionKind;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -42,6 +43,7 @@ pub struct AppView {
     chat_scroll: ScrollHandle,
     remote_focus: FocusHandle,
     connect_open: bool,
+    permission_guide_open: bool,
     host_dark: bool,
     was_hosting: bool,
     titlebar_dark_applied: Option<bool>,
@@ -74,6 +76,7 @@ impl AppView {
                 .placeholder("设备名称")
                 .default_value(draft_name)
         });
+        let permission_guide_open = lanlink_platform::permission_status().needs_onboarding();
 
         let chat_sub = cx.subscribe_in(
             &chat_input,
@@ -159,6 +162,7 @@ impl AppView {
             chat_scroll: ScrollHandle::new(),
             remote_focus: cx.focus_handle(),
             connect_open: false,
+            permission_guide_open,
             host_dark,
             was_hosting: false,
             titlebar_dark_applied: None,
@@ -316,6 +320,38 @@ impl AppView {
         cx.notify();
     }
 
+    /// Register LanLink with macOS for this specific permission (so it appears
+    /// in the right list), then jump straight to that System Settings pane.
+    fn open_permission_pane(&mut self, kind: PermissionKind, cx: &mut Context<Self>) {
+        lanlink_platform::request_permission(kind);
+        match lanlink_platform::open_permission_settings(kind) {
+            Ok(()) => self.app.push_toast(
+                ToastKind::Info,
+                format!("已打开系统设置，请为 LanLink 开启「{}」。", kind.label()),
+            ),
+            Err(error) => self
+                .app
+                .push_toast(ToastKind::Error, format!("无法打开系统设置：{error:#}")),
+        }
+        cx.notify();
+    }
+
+    /// Before asking a paired Mac to accept a control request, make sure this
+    /// controller can actually inject input. If not, open the permission guide
+    /// instead of sending a request that is guaranteed to fail at the other end.
+    fn ensure_remote_control_permission(&mut self, cx: &mut Context<Self>) -> bool {
+        if lanlink_platform::permission_status().can_inject_input() {
+            return true;
+        }
+        self.permission_guide_open = true;
+        self.app.push_toast(
+            ToastKind::Info,
+            "控制其他设备需要开启 macOS「辅助功能」权限，请按引导开启后再试。",
+        );
+        cx.notify();
+        false
+    }
+
     fn open_connect(&mut self, cx: &mut Context<Self>) {
         self.connect_open = true;
         self.app.manual_addr.clear();
@@ -372,6 +408,11 @@ impl Render for AppView {
                 mode: host.mode,
             };
             root = root.child(host.render(cx));
+        }
+        if self.app.view == MainView::Chat {
+            if let Some(peer_name) = self.app.controlling_peer_name() {
+                root = root.child(self.remote_resume_bar(peer_name, cx));
+            }
         }
 
         root = root.child(
@@ -469,6 +510,30 @@ impl AppView {
             })
             .map(|peer| (peer.device_id.clone(), peer.name.clone(), peer.addr))
             .collect();
+
+        // Every paired device stays visible even when UDP discovery never hears
+        // its beacon (AP isolation, firewall, another subnet, ...). The address
+        // is the live listening endpoint or the last authenticated one, so it
+        // remains useful offline and after an automatic/manual reconnect.
+        let mut paired: Vec<(String, String, Option<std::net::SocketAddr>, bool)> = self
+            .app
+            .store
+            .peers
+            .iter()
+            .map(|peer| {
+                let online = self.app.is_online(&peer.device_id);
+                (
+                    peer.device_id.clone(),
+                    self.app.peer_name(&peer.device_id),
+                    self.app.peer_addr(&peer.device_id),
+                    online,
+                )
+            })
+            .collect();
+        paired.sort_by(|a, b| {
+            b.3.cmp(&a.3)
+                .then_with(|| a.1.to_lowercase().cmp(&b.1.to_lowercase()))
+        });
 
         let waiting: Vec<String> = self
             .app
@@ -735,7 +800,7 @@ impl AppView {
                 .py_2()
                 .text_xs()
                 .text_color(t.muted_foreground)
-                .child("正在发现…")
+                .child("未发现新设备 · 可用 IP 手动连接")
         } else {
             v_flex()
                 .px_2()
@@ -782,6 +847,82 @@ impl AppView {
                                     cx.notify();
                                 })),
                         )
+                }))
+        };
+
+        let paired_list = if paired.is_empty() {
+            div()
+                .px_4()
+                .py_2()
+                .text_xs()
+                .text_color(t.muted_foreground)
+                .child("暂无已配对设备")
+        } else {
+            v_flex()
+                .px_2()
+                .gap(px(2.0))
+                .children(paired.into_iter().map(|(device_id, name, addr, online)| {
+                    let address_text = match addr {
+                        Some(addr) => format!("{addr} · {}", if online { "在线" } else { "离线" }),
+                        None => "未记录地址 · 离线".to_string(),
+                    };
+                    let row_hover = t.sidebar_accent;
+                    let mut row = h_flex()
+                        .id(SharedString::from(format!("paired-{device_id}")))
+                        .w_full()
+                        .gap_2()
+                        .items_center()
+                        .px_2()
+                        .py_2()
+                        .rounded(px(8.0))
+                        .hover(move |style| style.bg(row_hover))
+                        .child(Avatar::new().name(name.clone()).with_size(px(28.0)))
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .gap(px(1.0))
+                                .child(
+                                    h_flex()
+                                        .gap_1()
+                                        .items_center()
+                                        .child(div().size(px(6.0)).rounded_full().bg(if online {
+                                            t.success
+                                        } else {
+                                            t.muted_foreground
+                                        }))
+                                        .child(
+                                            div()
+                                                .text_sm()
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(t.sidebar_foreground)
+                                                .truncate()
+                                                .child(name),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(t.muted_foreground)
+                                        .truncate()
+                                        .child(address_text),
+                                ),
+                        );
+                    if let Some(addr) = addr.filter(|_| !online) {
+                        let button_id = SharedString::from(format!("reconnect-{device_id}"));
+                        row = row.child(
+                            Button::new(button_id)
+                                .ghost()
+                                .xsmall()
+                                .icon(IconName::RefreshCw)
+                                .tooltip("重连上次地址")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.app.request_pair(addr, None);
+                                    cx.notify();
+                                })),
+                        );
+                    }
+                    row
                 }))
         };
 
@@ -841,6 +982,28 @@ impl AppView {
                     }),
             )
             .child(conv_list)
+            .child(
+                h_flex()
+                    .px_3()
+                    .pt_4()
+                    .pb_1()
+                    .justify_between()
+                    .items_center()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(t.muted_foreground)
+                            .child("已配对设备"),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(t.muted_foreground)
+                            .child("发现不到也可手动连接"),
+                    ),
+            )
+            .child(paired_list)
             .child(
                 h_flex()
                     .px_3()
@@ -1145,6 +1308,10 @@ impl AppView {
         };
         if let Some(peer) = peer.as_deref() {
             if !is_group {
+                if let Some(addr) = self.app.peer_addr(peer) {
+                    status_line.push_str(" · ");
+                    status_line.push_str(&addr.to_string());
+                }
                 status_line.push_str(" · ");
                 status_line.push_str(&format_fingerprint(peer));
             }
@@ -1170,6 +1337,9 @@ impl AppView {
                         "远程控制"
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
+                        if !this.ensure_remote_control_permission(cx) {
+                            return;
+                        }
                         this.app.toggle_remote_request(&remote_peer);
                         cx.notify();
                     })),
@@ -1847,6 +2017,8 @@ impl AppView {
             out.push(self.new_group_modal(cx).into_any_element());
         } else if self.connect_open {
             out.push(self.connect_modal(cx).into_any_element());
+        } else if self.permission_guide_open {
+            out.push(self.permission_guide_modal(cx).into_any_element());
         } else if self.app.settings_open {
             out.push(self.settings_modal(cx).into_any_element());
         }
@@ -1974,6 +2146,16 @@ impl AppView {
                                         .child("请求远程控制这台电脑"),
                                 ),
                         ),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .p_3()
+                        .rounded(px(8.0))
+                        .bg(t.secondary)
+                        .text_xs()
+                        .text_color(t.muted_foreground)
+                        .child("允许后会记住这台设备，下次请求无需再次确认；权限绑定设备身份，即使它换了 IP 也有效。可在「设置 → 远程控制」中随时改为仅查看或撤销。"),
                 )
                 .child(
                     h_flex()
@@ -2313,6 +2495,93 @@ impl AppView {
                         ),
                 );
         backdrop("group-backdrop", cx, panel)
+    }
+
+    /// Startup / on-demand macOS permission guide. It stays live while open:
+    /// going to System Settings and coming back updates each status row without
+    /// reopening the app. Each per-permission button jumps to the exact pane.
+    fn permission_guide_modal(&mut self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let t = cx.theme().clone();
+        let status = lanlink_platform::permission_status();
+        let first_missing = if status.screen_recording == Some(false) {
+            Some(PermissionKind::ScreenRecording)
+        } else if status.accessibility == Some(false) {
+            Some(PermissionKind::Accessibility)
+        } else {
+            None
+        };
+
+        let mut panel = modal_panel(&t).w(px(560.0)).max_w_full();
+        panel = panel
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_size(px(17.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("启用 macOS 权限"),
+                    )
+                    .child(div().text_sm().text_color(t.muted_foreground).child(
+                        "LanLink 已检查以下权限。点击「打开设置」会直接进入对应的系统设置页面。",
+                    )),
+            )
+            .child(self.permission_row(
+                PermissionKind::ScreenRecording,
+                "屏幕录制",
+                "被控端：允许对方查看本机屏幕",
+                status.screen_recording,
+                cx,
+            ))
+            .child(self.permission_row(
+                PermissionKind::Accessibility,
+                "辅助功能",
+                "控制端：向对方发送鼠标与键盘输入",
+                status.accessibility,
+                cx,
+            ))
+            .child(self.permission_row(
+                PermissionKind::LocalNetwork,
+                "本地网络",
+                "同一 Wi-Fi 下发现设备、聊天与传文件",
+                None,
+                cx,
+            ))
+            .child(div().text_xs().text_color(t.muted_foreground).child(
+                "返回 LanLink 后状态会自动更新；屏幕录制首次开启后需退出并重新打开 LanLink。",
+            ));
+
+        let footer = h_flex().w_full().justify_end().gap_2().child(
+            Button::new("permission-guide-later")
+                .ghost()
+                .label("稍后")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.permission_guide_open = false;
+                    cx.notify();
+                })),
+        );
+        let footer = if let Some(kind) = first_missing {
+            footer.child(
+                Button::new("permission-guide-open-first")
+                    .primary()
+                    .label(format!("打开{}设置", kind.label()))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.open_permission_pane(kind, cx);
+                    })),
+            )
+        } else {
+            footer.child(
+                Button::new("permission-guide-done")
+                    .primary()
+                    .label("完成")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.permission_guide_open = false;
+                        cx.notify();
+                    })),
+            )
+        };
+        panel = panel.child(footer);
+        backdrop("permission-guide-backdrop", cx, panel)
     }
 }
 
@@ -2690,6 +2959,165 @@ impl AppView {
                 NumField::MaxWidth,
                 cx,
             ))
+            .child(self.settings_remote_access(cx))
+    }
+
+    /// Per-device remembered remote-control permissions. Grants are tied to
+    /// the paired identity (device id/public key), not its address, so editing
+    /// or revoking here remains unambiguous after a DHCP/IP change.
+    fn settings_remote_access(&mut self, cx: &mut Context<Self>) -> Div {
+        let t = cx.theme().clone();
+        let peers: Vec<(String, String, String, Option<RemoteMode>, bool)> = self
+            .app
+            .store
+            .peers
+            .iter()
+            .map(|peer| {
+                (
+                    peer.device_id.clone(),
+                    peer.name.clone(),
+                    self.app.peer_addr_text(&peer.device_id),
+                    peer.remote_access,
+                    self.app.is_online(&peer.device_id),
+                )
+            })
+            .collect();
+
+        let mut list = v_flex().w_full().gap_2();
+        if peers.is_empty() {
+            list = list.child(
+                div()
+                    .text_xs()
+                    .text_color(t.muted_foreground)
+                    .child("还没有已配对设备。配对并允许一次远控后，会在这里显示。"),
+            );
+        }
+
+        for (peer_id, name, addr, grant, online) in peers {
+            let status_label = match grant {
+                Some(RemoteMode::Control) => "允许控制",
+                Some(RemoteMode::ViewOnly) => "仅查看",
+                None => "每次请求时确认",
+            };
+            let status_color = match grant {
+                Some(RemoteMode::Control) => t.success,
+                Some(RemoteMode::ViewOnly) => t.primary,
+                None => t.muted_foreground,
+            };
+            let state_text = if online { "在线" } else { "离线" };
+
+            let view_id = peer_id.clone();
+            let control_id = peer_id.clone();
+            let revoke_id = peer_id.clone();
+
+            let mut view_button =
+                Button::new(SharedString::from(format!("remember-view-{peer_id}")))
+                    .xsmall()
+                    .label("仅查看")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.app.set_remote_access(&view_id, RemoteMode::ViewOnly);
+                        cx.notify();
+                    }));
+            if grant == Some(RemoteMode::ViewOnly) {
+                view_button = view_button.primary();
+            } else {
+                view_button = view_button.outline();
+            }
+
+            let mut control_button =
+                Button::new(SharedString::from(format!("remember-control-{peer_id}")))
+                    .xsmall()
+                    .label("允许控制")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.app.set_remote_access(&control_id, RemoteMode::Control);
+                        cx.notify();
+                    }));
+            if grant == Some(RemoteMode::Control) {
+                control_button = control_button.primary();
+            } else {
+                control_button = control_button.outline();
+            }
+
+            let mut controls = h_flex()
+                .w_full()
+                .justify_end()
+                .gap_1()
+                .items_center()
+                .child(view_button)
+                .child(control_button);
+            if grant.is_some() {
+                controls = controls.child(
+                    Button::new(SharedString::from(format!("revoke-remote-{peer_id}")))
+                        .ghost()
+                        .xsmall()
+                        .label("撤销")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.app.revoke_remote_access(&revoke_id);
+                            cx.notify();
+                        })),
+                );
+            }
+
+            list = list.child(
+                v_flex()
+                    .w_full()
+                    .gap_2()
+                    .p_3()
+                    .rounded(px(10.0))
+                    .border_1()
+                    .border_color(t.border)
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .justify_between()
+                            .items_center()
+                            .gap_3()
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .gap(px(1.0))
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .truncate()
+                                            .child(name),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(t.muted_foreground)
+                                            .truncate()
+                                            .child(format!("{addr} · {state_text}")),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_xs()
+                                    .text_color(status_color)
+                                    .child(status_label),
+                            ),
+                    )
+                    .child(controls),
+            );
+        }
+
+        v_flex()
+            .w_full()
+            .gap_2()
+            .pt_1()
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("已记住的远控权限"),
+            )
+            .child(div().text_xs().text_color(t.muted_foreground).child(
+                "按设备身份记住，IP 变化不影响；对方之后的请求会直接接入。权限修改从下次请求起生效；撤销会立即断开当前远控。",
+            ))
+            .child(list)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2749,8 +3177,9 @@ impl AppView {
             LocalSendStatus::Unavailable(err) => format!("不可用：{err}"),
             LocalSendStatus::Disabled => "未启用".to_string(),
         };
+        let permission_status = lanlink_platform::permission_status();
 
-        v_flex()
+        let mut content = v_flex()
             .gap_4()
             .child(self.copy_value_row("设备 ID", device_id, "dev-id", cx))
             .child(self.copy_value_row("局域网地址", addr, "lan-addr", cx))
@@ -2765,6 +3194,146 @@ impl AppView {
                             .child("LocalSend"),
                     )
                     .child(div().text_sm().child(ls_status)),
+            );
+
+        if cfg!(target_os = "macos") {
+            content = content.child(
+                v_flex()
+                    .w_full()
+                    .gap_3()
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .justify_between()
+                            .items_center()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child("macOS 权限"),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child("返回 LanLink 后自动刷新"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child("首次开启屏幕录制后需退出并重新打开 LanLink 才会生效。"),
+                    )
+                    .child(self.permission_row(
+                        PermissionKind::ScreenRecording,
+                        "屏幕录制",
+                        "被控端：允许对方查看本机屏幕",
+                        permission_status.screen_recording,
+                        cx,
+                    ))
+                    .child(self.permission_row(
+                        PermissionKind::Accessibility,
+                        "辅助功能",
+                        "控制端：向对方发送鼠标与键盘输入",
+                        permission_status.accessibility,
+                        cx,
+                    ))
+                    .child(self.permission_row(
+                        PermissionKind::LocalNetwork,
+                        "本地网络",
+                        "同一 Wi-Fi 下发现设备、聊天与传文件",
+                        None,
+                        cx,
+                    )),
+            );
+        }
+        content
+    }
+
+    /// A single macOS permission row with live status and a button that opens
+    /// the matching System Settings pane. `None` is used for Local Network,
+    /// which macOS does not expose to apps for automatic status detection.
+    fn permission_row(
+        &mut self,
+        kind: PermissionKind,
+        title: &'static str,
+        detail: &'static str,
+        granted: Option<bool>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let t = cx.theme().clone();
+        let (status, status_color, status_icon) = match granted {
+            Some(true) => ("已开启", t.success, IconName::Check),
+            Some(false) => ("未开启", t.danger, IconName::CircleAlert),
+            None => ("需在系统设置中确认", t.warning, IconName::CircleAlert),
+        };
+        let row_icon = match kind {
+            PermissionKind::ScreenRecording => IconName::Monitor,
+            PermissionKind::Accessibility => IconName::ScreenShare,
+            PermissionKind::LocalNetwork => IconName::Link,
+        };
+
+        h_flex()
+            .w_full()
+            .gap_3()
+            .items_center()
+            .justify_between()
+            .p_3()
+            .rounded(px(10.0))
+            .border_1()
+            .border_color(t.border)
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .gap_2()
+                    .items_center()
+                    .child(
+                        div()
+                            .size(px(30.0))
+                            .flex_shrink_0()
+                            .rounded(px(8.0))
+                            .bg(t.secondary)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(Icon::new(row_icon).size(px(15.0)).text_color(t.primary)),
+                    )
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .gap(px(1.0))
+                            .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(title))
+                            .child(div().text_xs().text_color(t.muted_foreground).child(detail)),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .flex_shrink_0()
+                    .gap_2()
+                    .items_center()
+                    .child(
+                        h_flex()
+                            .gap_1()
+                            .items_center()
+                            .child(
+                                Icon::new(status_icon)
+                                    .size(px(13.0))
+                                    .text_color(status_color),
+                            )
+                            .child(div().text_xs().text_color(status_color).child(status)),
+                    )
+                    .child(
+                        Button::new(SharedString::from(format!("permission-open-{:?}", kind)))
+                            .outline()
+                            .xsmall()
+                            .label("打开设置")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.open_permission_pane(kind, cx);
+                            })),
+                    ),
             )
     }
 
@@ -2950,6 +3519,50 @@ impl HostBanner {
 }
 
 impl AppView {
+    /// Slim persistent strip shown while a controller session is alive but the
+    /// user is back in chat. It makes returning to the remote screen one click
+    /// away, including after sending a message or picking files.
+    fn remote_resume_bar(&mut self, peer_name: String, cx: &mut Context<Self>) -> Div {
+        let t = cx.theme().clone();
+        h_flex()
+            .w_full()
+            .h(px(38.0))
+            .flex_shrink_0()
+            .px_4()
+            .justify_between()
+            .items_center()
+            .bg(t.primary.opacity(0.10))
+            .border_b_1()
+            .border_color(t.border)
+            .child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(
+                        Icon::new(IconName::Monitor)
+                            .size(px(14.0))
+                            .text_color(t.primary),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(t.foreground)
+                            .child(format!("正在远程控制「{peer_name}」· 远控保持连接")),
+                    ),
+            )
+            .child(
+                Button::new("resume-remote-view")
+                    .primary()
+                    .small()
+                    .icon(IconName::Monitor)
+                    .label("返回远控")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.app.show_remote_view();
+                        cx.notify();
+                    })),
+            )
+    }
+
     fn remote_view(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> Div {
         let t = cx.theme().clone();
         let (peer_name, mode, texture, width, height, frames, fps, live, active) =
@@ -3024,6 +3637,18 @@ impl AppView {
                     .items_center()
                     .child(div().text_xs().text_color(t.muted_foreground).child(stats))
                     .child(
+                        Button::new("remote-to-chat")
+                            .ghost()
+                            .small()
+                            .icon(IconName::MessageCircle)
+                            .label("消息与文件")
+                            .tooltip("返回会话收发消息和文件，远控保持连接")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.app.leave_remote_view();
+                                cx.notify();
+                            })),
+                    )
+                    .child(
                         Button::new("remote-end")
                             .outline()
                             .small()
@@ -3039,7 +3664,11 @@ impl AppView {
         let hint = if !is_control {
             "仅查看"
         } else if active {
-            "Esc 释放键盘"
+            if cfg!(target_os = "macos") {
+                "Esc 释放键盘 · ⌘V 粘贴本机文本"
+            } else {
+                "Esc 释放键盘 · Ctrl+V 粘贴本机文本"
+            }
         } else {
             "点击画面开始控制"
         };
@@ -3303,6 +3932,22 @@ impl AppView {
                 sess.keyboard_active = false;
             }
             cx.notify();
+            return;
+        }
+        // egui-winit used to turn Ctrl/Cmd+V into a Paste event carrying the
+        // local clipboard. GPUI delivers a normal key chord instead, which
+        // would paste on the host from *its* clipboard. Bridge plain paste to
+        // the controller's text; modified chords (e.g. Ctrl+Shift+V) still go
+        // to the host so its clipboard remains reachable where supported.
+        if util::is_clipboard_paste_shortcut(&ev.keystroke, cfg!(target_os = "macos")) {
+            let clipboard_text = cx.read_from_clipboard().and_then(|item| item.text());
+            match util::prepare_clipboard_paste(clipboard_text.as_deref()) {
+                Ok(text) => self.remote_send(ProtoInputEvent::Text { text }, true),
+                Err(error) => {
+                    self.app.push_toast(ToastKind::Warn, error.user_message());
+                    cx.notify();
+                }
+            }
             return;
         }
         if let Some(key) = util::keycode_from_key(&ev.keystroke.key) {

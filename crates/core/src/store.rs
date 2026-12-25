@@ -5,9 +5,7 @@
 //! `save_*` methods after changing fields.
 
 use crate::identity::Identity;
-use crate::protocol::{
-    now_ms, ChatMessage, Conversation, DeliveryState, PeerConfig, Settings,
-};
+use crate::protocol::{now_ms, ChatMessage, Conversation, DeliveryState, PeerConfig, Settings};
 use anyhow::{Context, Result};
 use directories::{BaseDirs, UserDirs};
 use serde::{Deserialize, Serialize};
@@ -169,7 +167,11 @@ impl Store {
 
     /// Insert a new peer or update the matching one (keyed by device id).
     pub fn upsert_peer(&mut self, peer: PeerConfig) {
-        if let Some(existing) = self.peers.iter_mut().find(|p| p.device_id == peer.device_id) {
+        if let Some(existing) = self
+            .peers
+            .iter_mut()
+            .find(|p| p.device_id == peer.device_id)
+        {
             *existing = peer;
         } else {
             self.peers.push(peer);
@@ -322,7 +324,10 @@ mod tests {
 
         let reloaded = Store::open_in(tmp.path()).unwrap();
         assert_eq!(reloaded.messages.len(), 2);
-        assert_eq!(reloaded.message("m1").unwrap().state, DeliveryState::Pending);
+        assert_eq!(
+            reloaded.message("m1").unwrap().state,
+            DeliveryState::Pending
+        );
         assert_eq!(reloaded.conversations.len(), 1);
     }
 
@@ -336,6 +341,7 @@ mod tests {
             public_key: "00".repeat(32),
             last_addr: None,
             paired_at_ms: 1,
+            remote_access: None,
         };
         store.upsert_peer(peer.clone());
         store.upsert_peer(PeerConfig {
@@ -347,6 +353,57 @@ mod tests {
         store.save_peers().unwrap();
         assert!(store.remove_peer(&peer.device_id).is_some());
         assert!(store.peers.is_empty());
+    }
+
+    #[test]
+    fn remote_grant_follows_device_identity_across_address_change() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut store = Store::open_in(tmp.path()).unwrap();
+        let mut peer = PeerConfig {
+            device_id: "0123456789abcdef".into(),
+            name: "Mac".into(),
+            public_key: "00".repeat(32),
+            last_addr: Some("192.168.1.20:47821".parse().unwrap()),
+            paired_at_ms: 1,
+            remote_access: Some(crate::protocol::RemoteMode::Control),
+        };
+        store.upsert_peer(peer.clone());
+        store.save_peers().unwrap();
+
+        // Re-open as if LanLink had been restarted, then move the same device
+        // to a different DHCP address. The grant belongs to device_id/key, not
+        // to the address, so it must survive both the reload and address churn.
+        let mut reloaded = Store::open_in(tmp.path()).unwrap();
+        let stored = reloaded.peer(&peer.device_id).unwrap();
+        assert_eq!(
+            stored.remote_access,
+            Some(crate::protocol::RemoteMode::Control)
+        );
+        let new_addr = "192.168.1.99:47821".parse().unwrap();
+        peer.last_addr = Some(new_addr);
+        reloaded.upsert_peer(peer.clone());
+        reloaded.save_peers().unwrap();
+
+        let moved = Store::open_in(tmp.path()).unwrap();
+        let stored = moved.peer(&peer.device_id).unwrap();
+        assert_eq!(stored.last_addr, Some(new_addr));
+        assert_eq!(
+            stored.remote_access,
+            Some(crate::protocol::RemoteMode::Control)
+        );
+    }
+
+    #[test]
+    fn old_peer_json_without_grant_keeps_requiring_confirmation() {
+        let old = r#"{
+            "device_id": "0123456789abcdef",
+            "name": "Mac",
+            "public_key": "0000000000000000000000000000000000000000000000000000000000000000",
+            "last_addr": "192.168.1.20:47821",
+            "paired_at_ms": 1
+        }"#;
+        let peer: PeerConfig = serde_json::from_str(old).unwrap();
+        assert_eq!(peer.remote_access, None);
     }
 
     #[test]

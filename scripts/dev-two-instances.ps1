@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
   在本机启动两个互相隔离的 LanLink 实例，用来演示/测试配对、聊天、文件和远控。
 
@@ -49,7 +49,10 @@ foreach ($profile in $profiles) {
 }
 
 $previous = $env:LANLINK_DATA_DIR
+$previousMulti = $env:LANLINK_ALLOW_MULTI
 try {
+    # 仅 debug 构建识别的开发开关：允许两个本机 profile 同时运行，便于互相配对测试。
+    $env:LANLINK_ALLOW_MULTI = '1'
     foreach ($profile in $profiles) {
         $env:LANLINK_DATA_DIR = Join-Path $root $profile.Key
         Start-Process -FilePath $exe -WorkingDirectory $root | Out-Null
@@ -58,6 +61,7 @@ try {
 }
 finally {
     $env:LANLINK_DATA_DIR = $previous
+    $env:LANLINK_ALLOW_MULTI = $previousMulti
 }
 
 Write-Host ''
