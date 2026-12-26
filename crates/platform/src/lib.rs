@@ -39,7 +39,7 @@ pub use file_manager::open_in_file_manager;
 pub use input::inject;
 pub use permissions::{
     open_permission_settings, permission_status, request_permission, request_permissions,
-    PermissionKind, PermissionStatus,
+    reset_permissions, PermissionKind, PermissionStatus,
 };
 
 /// Human-readable name of the capture + input backends compiled into this
@@ -63,6 +63,7 @@ mod api_contract {
         let _status: fn() -> PermissionStatus = permission_status;
         let _request: fn() = request_permissions;
         let _request_one: fn(PermissionKind) = request_permission;
+        let _reset: fn() -> anyhow::Result<()> = reset_permissions;
         let _open_settings: fn(PermissionKind) -> anyhow::Result<()> = open_permission_settings;
         let _backend: fn() -> &'static str = backend_name;
         let _open: fn(&std::path::Path) -> anyhow::Result<()> = open_in_file_manager;

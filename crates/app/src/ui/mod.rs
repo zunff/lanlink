@@ -44,6 +44,7 @@ pub struct AppView {
     remote_focus: FocusHandle,
     connect_open: bool,
     permission_guide_open: bool,
+    permission_reset_confirm: bool,
     host_dark: bool,
     was_hosting: bool,
     titlebar_dark_applied: Option<bool>,
@@ -163,6 +164,7 @@ impl AppView {
             remote_focus: cx.focus_handle(),
             connect_open: false,
             permission_guide_open,
+            permission_reset_confirm: false,
             host_dark,
             was_hosting: false,
             titlebar_dark_applied: None,
@@ -334,6 +336,106 @@ impl AppView {
                 .push_toast(ToastKind::Error, format!("无法打开系统设置：{error:#}")),
         }
         cx.notify();
+    }
+
+    /// Replace LanLink's two macOS privacy grants with fresh ones.
+    ///
+    /// A grant made for an older ad-hoc signed build can stay visible as "on"
+    /// in System Settings while the current binary is denied. Clearing only
+    /// LanLink's entries and asking again lets macOS record the current
+    /// build's requirement. The user still has to flip both switches.
+    fn reset_and_request_permissions(&mut self, cx: &mut Context<Self>) {
+        match lanlink_platform::reset_permissions() {
+            Ok(()) => {
+                self.permission_reset_confirm = false;
+                // Ask for both again after the reset so macOS registers the
+                // running build in both panes. Screen Recording becomes usable
+                // only after LanLink is quit and reopened.
+                lanlink_platform::request_permission(PermissionKind::ScreenRecording);
+                lanlink_platform::request_permission(PermissionKind::Accessibility);
+                match lanlink_platform::open_permission_settings(PermissionKind::ScreenRecording) {
+                    Ok(()) => self.app.push_toast(
+                        ToastKind::Info,
+                        "已清除旧授权并重新申请。请在系统设置中重新开启屏幕录制和辅助功能；屏幕录制生效需退出后重新打开 LanLink。",
+                    ),
+                    Err(error) => self.app.push_toast(
+                        ToastKind::Error,
+                        format!("旧授权已清除，但无法打开系统设置：{error:#}"),
+                    ),
+                }
+            }
+            Err(error) => self
+                .app
+                .push_toast(ToastKind::Error, format!("清除旧授权失败：{error:#}")),
+        }
+        cx.notify();
+    }
+
+    /// Hint plus a two-step confirmation for clearing LanLink's own macOS
+    /// privacy grants. Shown in the startup guide and in Settings → Network.
+    fn permission_repair_row(&mut self, id_prefix: &'static str, cx: &mut Context<Self>) -> Div {
+        let t = cx.theme().clone();
+        if self.permission_reset_confirm {
+            v_flex()
+                .w_full()
+                .gap_2()
+                .p_3()
+                .rounded(px(10.0))
+                .border_1()
+                .border_color(t.warning)
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(t.warning)
+                        .child(
+                            "将清除 LanLink 现有的屏幕录制与辅助功能授权，然后在系统设置里重新开启；不会影响其他 App。",
+                        ),
+                )
+                .child(
+                    h_flex().w_full().justify_end().gap_2().child(
+                        Button::new(SharedString::from(format!("{id_prefix}-reset-cancel")))
+                            .ghost()
+                            .xsmall()
+                            .label("取消")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.permission_reset_confirm = false;
+                                cx.notify();
+                            })),
+                    ).child(
+                        Button::new(SharedString::from(format!("{id_prefix}-reset-confirm")))
+                            .danger()
+                            .xsmall()
+                            .label("确认清除并重新申请")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.reset_and_request_permissions(cx);
+                            })),
+                    ),
+                )
+        } else {
+            h_flex()
+                .w_full()
+                .gap_2()
+                .items_center()
+                .child(
+                    div()
+                        .flex_1()
+                        .text_xs()
+                        .text_color(t.muted_foreground)
+                        .child(
+                            "系统设置里已开启但仍显示「未生效」？这通常是旧版本的授权残留，可清除后重新申请。",
+                        ),
+                )
+                .child(
+                    Button::new(SharedString::from(format!("{id_prefix}-reset-start")))
+                        .outline()
+                        .xsmall()
+                        .label("重新授权…")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.permission_reset_confirm = true;
+                            cx.notify();
+                        })),
+                )
+        }
     }
 
     /// Before asking a paired Mac to accept a control request, make sure this
@@ -2549,7 +2651,8 @@ impl AppView {
             ))
             .child(div().text_xs().text_color(t.muted_foreground).child(
                 "返回 LanLink 后状态会自动更新；屏幕录制首次开启后需退出并重新打开 LanLink。",
-            ));
+            ))
+            .child(self.permission_repair_row("permission-guide", cx));
 
         let footer = h_flex().w_full().justify_end().gap_2().child(
             Button::new("permission-guide-later")
@@ -2557,6 +2660,7 @@ impl AppView {
                 .label("稍后")
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.permission_guide_open = false;
+                    this.permission_reset_confirm = false;
                     cx.notify();
                 })),
         );
@@ -2576,6 +2680,7 @@ impl AppView {
                     .label("完成")
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.permission_guide_open = false;
+                        this.permission_reset_confirm = false;
                         cx.notify();
                     })),
             )
@@ -3247,6 +3352,11 @@ impl AppView {
                         cx,
                     )),
             );
+            if permission_status.screen_recording == Some(false)
+                || permission_status.accessibility == Some(false)
+            {
+                content = content.child(self.permission_repair_row("permission-settings", cx));
+            }
         }
         content
     }
@@ -3265,7 +3375,7 @@ impl AppView {
         let t = cx.theme().clone();
         let (status, status_color, status_icon) = match granted {
             Some(true) => ("已开启", t.success, IconName::Check),
-            Some(false) => ("未开启", t.danger, IconName::CircleAlert),
+            Some(false) => ("未生效", t.danger, IconName::CircleAlert),
             None => ("需在系统设置中确认", t.warning, IconName::CircleAlert),
         };
         let row_icon = match kind {

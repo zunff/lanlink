@@ -54,6 +54,17 @@ pub enum PermissionKind {
     LocalNetwork,
 }
 
+/// Must match `CFBundleIdentifier` in `packaging/macos/Info.plist`. TCC grants
+/// and `tccutil reset` are scoped to this bundle identifier.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) const MACOS_BUNDLE_ID: &str = "com.lanlink.desktop";
+
+/// TCC service names accepted by `tccutil reset` for the two privacy gates
+/// LanLink uses. Keep these exact: `ScreenCapture` is not a typo for the
+/// `screencapture` command.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) const TCC_RESET_SERVICES: [&str; 2] = ["ScreenCapture", "Accessibility"];
+
 impl PermissionKind {
     pub fn label(self) -> &'static str {
         match self {
@@ -139,6 +150,26 @@ pub fn request_permission(kind: PermissionKind) {
     #[cfg(not(target_os = "macos"))]
     {
         let _ = kind;
+    }
+}
+
+/// Clear macOS's stored Screen Recording and Accessibility decisions for
+/// LanLink only.
+///
+/// This is the repair path for a stale grant: an older build's grant can still
+/// show as enabled in System Settings while the current (differently signed)
+/// binary is denied. After clearing, callers must request both permissions
+/// again; Screen Recording only takes effect after the app is restarted.
+///
+/// Returns an error on non-macOS hosts. Never affects any other application.
+pub fn reset_permissions() -> Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        macos::reset()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        anyhow::bail!("重置系统授权仅适用于 macOS")
     }
 }
 
@@ -294,6 +325,23 @@ mod macos {
         }
         Ok(())
     }
+
+    /// Forget only LanLink's TCC decisions so the next request creates clean
+    /// rows for the currently running build. `tccutil` is the supported
+    /// command-line interface for this; it needs no Full Disk Access.
+    pub(super) fn reset() -> anyhow::Result<()> {
+        for service in super::TCC_RESET_SERVICES {
+            let output = Command::new("/usr/bin/tccutil")
+                .args(["reset", service, super::MACOS_BUNDLE_ID])
+                .output()
+                .map_err(|e| anyhow::anyhow!("无法运行 tccutil：{e}"))?;
+            if !output.status.success() {
+                let detail = String::from_utf8_lossy(&output.stderr);
+                anyhow::bail!("重置系统授权失败（{service}）：{}", detail.trim());
+            }
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -351,6 +399,12 @@ mod tests {
         assert_eq!(PermissionKind::LocalNetwork.label(), "本地网络");
     }
 
+    #[test]
+    fn macos_reset_targets_only_lanlink_bundle() {
+        assert_eq!(MACOS_BUNDLE_ID, "com.lanlink.desktop");
+        assert_eq!(TCC_RESET_SERVICES, ["ScreenCapture", "Accessibility"]);
+    }
+
     #[cfg(target_os = "windows")]
     #[test]
     fn windows_status_reports_elevation_but_no_permission_gates() {
@@ -370,6 +424,7 @@ mod tests {
     #[test]
     fn permission_settings_are_macos_only() {
         assert!(open_permission_settings(PermissionKind::Accessibility).is_err());
+        assert!(reset_permissions().is_err());
     }
 
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]

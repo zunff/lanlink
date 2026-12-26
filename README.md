@@ -65,7 +65,7 @@ cargo build --release -p lanlink-app
 .\target\release\lanlink.exe
 ```
 
-不想自己编译的话，从 [Releases](https://github.com/zunff/lanlink/releases/latest) 下载：Windows 用 `LanLink.exe`（或带 README 的 zip），macOS（Apple Silicon）用 `LanLink-v0.4.0-macos-arm64.zip`。macOS 包是 ad-hoc 签名的 `.app`，首次打开若被 Gatekeeper 拦住请右键「打开」。
+不想自己编译的话，从 [Releases](https://github.com/zunff/lanlink/releases/latest) 下载：Windows 用 `LanLink.exe`（或带 README 的 zip），macOS（Apple Silicon）用 `LanLink-v0.4.0-macos-arm64.zip`。macOS 包使用 LanLink 固定的项目自签证书（不是 Apple Developer ID，未公证），首次打开若被 Gatekeeper 拦住请右键「打开」；同一证书签名的后续版本会保留系统隐私授权。
 
 ```bash
 # macOS：构建并打包成 dist/LanLink.app
@@ -90,6 +90,7 @@ python scripts/release.py release 0.4.0 --fetch-macos --title "LanLink v0.4.0 �
 - 发版前需要干净的 `main`、已登录的 `gh`、已提交的 `docs/releases/v<版本>.md`，并先关闭正在运行的 LanLink（Windows 会锁住 `dist/LanLink.exe`）。版本号由脚本统一写入 `Cargo.toml`、`Cargo.lock`、`README.md` 和 `packaging/macos/Info.plist`。
 - Windows 上默认只发布本次构建的 Windows 产物；需要一起上传 macOS 包时加 `--fetch-macos`（等待本次提交的 macOS CI job 成功并自动下载 `lanlink-macos-arm64` artifact，不必等同一 run 的 Windows job 结束），或用 `--macos-zip PATH` 使用已有包。CI 不可用/排队过久时不要加 `--fetch-macos`。`--skip-tests` 仅限明确需要时；网络失败等情况可直接重跑同一命令续传。
 - 仓库内的 DSH skill [`.dsh/skills/lanlink-release/SKILL.md`](.dsh/skills/lanlink-release/SKILL.md) 记录了完整流程、失败续跑与发布后核对，agent 发版会按它执行。
+- macOS 发布必须使用固定证书签名：CI 从仓库 Secrets 的 `MACOS_SIGNING_P12`（PKCS#12 的 base64）和 `MACOS_SIGNING_P12_PASSWORD` 导入临时 keychain，再由发布脚本用 `LANLINK_MACOS_SIGN_IDENTITY=LanLink Release Signing` 签名并校验 designated requirement 包含证书而不是 `cdhash`。公钥证书在 [`packaging/macos/lanlink-release-signing.pem`](packaging/macos/lanlink-release-signing.pem)。`main` 或手动触发的 CI 缺少该 secret 会直接失败，避免把 ad-hoc 包当正式包发布；本地 macOS 未设置该环境变量时仍可 ad-hoc 构建（仅供开发，升级后会失去授权）。
 
 第一次启动 Windows 会弹出防火墙询问：请允许 **专用网络**。若当时点了取消或收不到连接，可在管理员 PowerShell 执行：
 
@@ -138,7 +139,8 @@ UDP 广播不通时：点侧栏「附近设备」右侧的链接按钮，输入�
 权限说明：
 
 - **Windows**：普通权限的 LanLink 可以控制普通窗口，但控制不了“以管理员身份运行”的窗口——请右键 **以管理员身份运行** LanLink。UAC 安全桌面和锁屏界面无论如何都无法用这种方式控制（需要额外的系统服务，本版本不做）。
-- **macOS**：被控端需要「屏幕录制」权限；控制端/被控端注入输入需要「辅助功能」权限；macOS 15 及以上还需要允许 LanLink 访问「本地网络」，否则局域网发现或连接可能被系统拦截。首次启动的权限引导和「设置 → 网络与权限」会逐项显示已开启 / 未开启 / 需确认（本地网络由系统设置管理，应用无法自动读取开关），点击「打开设置」直接跳到屏幕录制或辅助功能的「系统设置 → 隐私与安全性」页面，本地网络会打开隐私列表供你切换，返回后自动刷新状态。首次开启「屏幕录制」后需退出并重新打开 LanLink。TCC 权限与代码签名绑定：每次重新构建的 ad-hoc 签名可能变化，可能导致需要重新授权；日常使用建议用固定证书签名。
+- **macOS**：被控端需要「屏幕录制」权限；控制端/被控端注入输入需要「辅助功能」权限；macOS 15 及以上还需要允许 LanLink 访问「本地网络」，否则局域网发现或连接可能被系统拦截。首次启动的权限引导和「设置 → 网络与权限」会逐项显示已开启 / 未生效 / 需确认（本地网络由系统设置管理，应用无法自动读取开关），点击「打开设置」直接跳到屏幕录制或辅助功能的「系统设置 → 隐私与安全性」页面，本地网络会打开隐私列表供你切换，返回后自动刷新状态。首次开启「屏幕录制」后需退出并重新打开 LanLink。
+- **升级后权限显示「未生效」**：TCC 权限与代码签名绑定。v0.4.0 及更早版本的 macOS 包使用 ad-hoc 签名，requirement 是每次构建都会变的 cdhash；升级后系统设置里的旧开关仍可能显示开启，但新版本无法匹配旧授权。此时在启动权限引导或「设置 → 网络与权限」中点「重新授权…」，确认后 LanLink 只清除自己的屏幕录制与辅助功能授权并重新申请；按提示重新开启两项权限，屏幕录制开启后再完全退出并重新打开 LanLink。也可以在终端执行 `tccutil reset ScreenCapture com.lanlink.desktop` 和 `tccutil reset Accessibility com.lanlink.desktop` 后重新打开应用。从 v0.4.1 起 macOS 发布包改用固定证书签名，完成这一次重新授权后，后续升级不需要重复开启。
 
 ## 数据与日志
 
@@ -174,7 +176,7 @@ cargo build -p lanlink-app
 - 视频是 JPEG 帧（目标 10 fps、质量 75、最大宽度 1600），不是硬件 H.264；本次 Windows 测试机走 GDI 抓屏，1600×900 实测约 4–5 fps，可在设置里调低「最大宽度」/帧率来提速。高帧率/低带宽场景可以后续换成 VideoToolbox / Media Foundation。
 - 文件续传只在两端应用都不重启的情况下有效；重启后旧的文件消息会显示为传输记录失效，需要重新发送。
 - Windows 上控制管理员窗口需要 LanLink 自身以管理员运行；UAC 安全桌面/锁屏不可控。macOS 上 `Insert` 键没有对应映射。
-- 剪贴板图片、消息撤回/编辑、已读回执、系统通知、自动更新、安装包签名等未做。
+- 剪贴板图片、消息撤回/编辑、已读回执、系统通知、自动更新、Apple Developer ID 签名与公证等未做（macOS 目前使用固定的项目自签证书）。
 - LocalSend 兼容使用默认 TCP/UDP `53317`（不支持自定义端口），暂不支持 PIN、收藏设备自动接收、反向下载链接；设备名、开关与下载目录修改后要重启才生效。它只解决文件互传，不能和 iPhone 聊天或远程控制。
 - macOS 的屏幕采集与输入路径用同一套 `xcap` / `enigo` 跨平台库实现，已在 Windows 机器上交叉 `cargo check --target aarch64-apple-darwin`，并在 GitHub Actions 的 `macos-15` arm64 runner 上完成 release 构建与 `.app` 打包；但尚未在 M1 真机实际跑完整流程；遇到问题请先确认屏幕录制/辅助功能授权。
 - 本次 GPUI Kit UI 重做只在 Windows 11 x64 上验证；macOS 15+（arm64）的构建与运行尚未复验。

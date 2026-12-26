@@ -28,6 +28,14 @@ GitHub Actions 只负责构建测试和提供 macOS artifact，不再手工打�
   `C:\Users\zunff\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\python\python.exe`
 - 下文命令都从仓库根目录运行；把 `<py>` 换成可用的 Python 解释器。
 
+## macOS 固定签名（必须保留）
+
+- macOS TCC（屏幕录制、辅助功能）把授权绑定到代码签名的 designated requirement。ad-hoc 签名的 requirement 是某次构建的 cdhash，升级后旧开关看起来仍开着，但新版本已经无法匹配。发布用的 macOS 包必须用同一张证书签名。
+- 仓库 Actions Secrets：`MACOS_SIGNING_P12`（PKCS#12 的 base64）和 `MACOS_SIGNING_P12_PASSWORD`。CI 的 macOS job 会把证书导入临时 keychain，并设置 `LANLINK_MACOS_SIGN_IDENTITY=LanLink Release Signing`；`scripts/release.py` 用该身份签名、校验 `codesign --verify`，并要求 designated requirement 包含 `certificate` 且不含 `cdhash`，否则构建失败。公钥证书是 `packaging/macos/lanlink-release-signing.pem`（证书名 `LanLink Release Signing`，有效期至 2036-12）。
+- 私钥只存在 GitHub Actions Secrets，**不要**把 `.p12`、密码或私钥写进仓库或日志。`main` / 手动 CI 缺少 secret 会失败；只有 fork PR 和本地未设置 `LANLINK_MACOS_SIGN_IDENTITY` 的 macOS 构建会回退 ad-hoc（仅供开发）。
+- 检查构建日志里的 `macOS designated requirement` 必须是 `identifier "com.lanlink.desktop" and certificate ...` 形式。更换证书、改变 bundle identifier 或回退 ad-hoc 都会让所有用户的旧授权失效，需要再次重新授权；除轮换证书外不要改动签名身份。
+- 用户侧修复入口：权限引导与「设置 → 网络与权限」的「重新授权…」会调用 `tccutil reset ScreenCapture/Accessibility com.lanlink.desktop`，随后重新申请两项权限；屏幕录制仍需退出并重开 LanLink。手动命令相同。仅处理 LanLink 自己的授权，不得重置全局 TCC。
+
 ## 只打包 / 刷新桌面副本（不发布）
 
 ```powershell

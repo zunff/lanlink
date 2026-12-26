@@ -28,6 +28,64 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
+      # macOS TCC 把屏幕录制/辅助功能授权绑定到代码签名。ad-hoc 签名的
+      # designated requirement 是每次构建都会变的 cdhash，升级后系统设置里
+      # 的旧开关看起来仍开着，但新版本已经不再被授权。发布构建必须用同一张
+      # 证书签名，这样 designated requirement 只随证书变化，能跨版本保留。
+      - name: Import stable macOS signing identity
+        if: matrix.os == 'macos-15'
+        shell: bash
+        env:
+          # 证书（.p12 的 base64）和密码只存在于 Actions Secrets，且只传给
+          # macOS 的证书导入步骤。fork PR 拿不到 secret，会跳过签名导入。
+          MACOS_SIGNING_P12: ${{ secrets.MACOS_SIGNING_P12 }}
+          P12_PASSWORD: ${{ secrets.MACOS_SIGNING_P12_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "${MACOS_SIGNING_P12:-}" ]; then
+            echo "MACOS_SIGNING_P12 不可用（fork PR 或 secret 未配置），跳过固定签名导入。"
+            exit 0
+          fi
+          if [ -z "${P12_PASSWORD:-}" ]; then
+            echo "::error::MACOS_SIGNING_P12 已配置，但 MACOS_SIGNING_P12_PASSWORD 为空。"
+            exit 1
+          fi
+          KEYCHAIN_PATH="$RUNNER_TEMP/lanlink-signing.keychain-db"
+          KEYCHAIN_PASSWORD="$(openssl rand -hex 24)"
+          P12_PATH="$RUNNER_TEMP/lanlink-signing.p12"
+          printf '%s' "$MACOS_SIGNING_P12" | base64 --decode > "$P12_PATH"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security import "$P12_PATH" -k "$KEYCHAIN_PATH" -P "$P12_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH" >/dev/null
+          security list-keychains -d user -s "$KEYCHAIN_PATH" $(security list-keychains -d user | tr -d '"')
+          rm -f "$P12_PATH"
+          echo "MACOS_SIGNING_KEYCHAIN=$KEYCHAIN_PATH" >> "$GITHUB_ENV"
+          echo "LANLINK_MACOS_SIGN_IDENTITY=LanLink Release Signing" >> "$GITHUB_ENV"
+          IDENTITIES="$(security find-identity -p codesigning "$KEYCHAIN_PATH")"
+          printf '%s\n' "$IDENTITIES"
+          printf '%s' "$IDENTITIES" | grep -Fq "LanLink Release Signing"
+          # Pin the imported certificate to the public certificate committed to
+          # the repository. Rotating the secret by accident would change the
+          # designated requirement and silently invalidate users' grants.
+          EXPECTED_FPR="$(openssl x509 -in packaging/macos/lanlink-release-signing.pem -noout -fingerprint -sha256 | cut -d= -f2 | tr -d ':')"
+          ACTUAL_FPR="$(security find-certificate -c "LanLink Release Signing" -p "$KEYCHAIN_PATH" | openssl x509 -noout -fingerprint -sha256 | cut -d= -f2 | tr -d ':')"
+          echo "签名证书 SHA-256：$ACTUAL_FPR"
+          if [ "$EXPECTED_FPR" != "$ACTUAL_FPR" ]; then
+            echo "::error::MACOS_SIGNING_P12 里的证书与仓库中固定的公钥证书不一致；这会改变 designated requirement 并让用户授权失效。"
+            exit 1
+          fi
+
+      - name: Require stable macOS signing on main
+        if: matrix.os == 'macos-15' && github.event_name != 'pull_request'
+        shell: bash
+        run: |
+          if [ -z "${LANLINK_MACOS_SIGN_IDENTITY:-}" ]; then
+            echo "::error::main 上的构建必须使用固定的 LanLink 签名证书；MACOS_SIGNING_P12 secret 缺失或导入失败。"
+            exit 1
+          fi
+
       # 与本地发布共用同一个入口：测试 -> release 构建一次 -> dist 桌面副本 + 版本化 zip。
       # Core tests open real loopback TCP sockets; no GUI is needed.
       - name: Test, build and stage artifacts
@@ -38,6 +96,15 @@ jobs:
           name: ${{ matrix.artifact }}
           path: dist/LanLink-v*.zip
           if-no-files-found: error
+
+      - name: Remove signing keychain
+        if: always() && matrix.os == 'macos-15'
+        shell: bash
+        run: |
+          if [ -n "${MACOS_SIGNING_KEYCHAIN:-}" ] && [ -f "$MACOS_SIGNING_KEYCHAIN" ]; then
+            security delete-keychain "$MACOS_SIGNING_KEYCHAIN" || true
+          fi
+          rm -f "$RUNNER_TEMP/lanlink-signing.p12"
 
   # The universal (Intel + Apple Silicon) macOS build is optional; this project
   # targets the user's M1 Mac, so the default job above uses macos-15 (arm64).

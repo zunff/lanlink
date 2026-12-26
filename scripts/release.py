@@ -59,6 +59,8 @@ VERSION_RE = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$")
 WINDOWS_ZIP_RE = "LanLink-v{version}-windows-x64.zip"
 MACOS_ZIP_RE = "LanLink-v{version}-macos-arm64.zip"
 MAC_ARTIFACT = "lanlink-macos-arm64"
+MAC_BUNDLE_ID = "com.lanlink.desktop"
+MAC_SIGN_IDENTITY_ENV = "LANLINK_MACOS_SIGN_IDENTITY"
 
 
 class ReleaseError(RuntimeError):
@@ -492,14 +494,7 @@ def package_macos(dist_dir: Path, version: str) -> list[Path]:
     shutil.copy2(MAC_ICON, app_bundle / "Contents" / "Resources" / "lanlink.icns")
     (app_bundle / "Contents" / "PkgInfo").write_text("APPL????", encoding="ascii")
 
-    if shutil.which("codesign"):
-        signed = subprocess.run(
-            ["codesign", "--force", "--deep", "--sign", "-", str(app_bundle)],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-        if signed.returncode != 0:
-            warn("ad-hoc codesign 失败；.app 将保持未签名。")
+    sign_macos_bundle(app_bundle)
 
     archive = dist_dir / MACOS_ZIP_RE.format(version=version)
     if archive.exists():
@@ -520,6 +515,94 @@ def package_macos(dist_dir: Path, version: str) -> list[Path]:
     info(f"桌面 .app 已更新：{app_bundle}")
     info(f"macOS 发布包：{archive}（{human_size(archive.stat().st_size)}）")
     return [archive]
+
+
+def sign_macos_bundle(app_bundle: Path) -> None:
+    """用固定签名身份给 .app 签名，并确认 designated requirement 不含 cdhash。
+
+    背景：macOS TCC 把屏幕录制、辅助功能授权绑定到代码的 designated
+    requirement。ad-hoc 签名的 requirement 是本次构建的 cdhash，升级后
+    哈希变化，系统设置里旧开关仍是开的，但新进程已经不再匹配。发布构建
+    必须使用同一个证书（`LANLINK_MACOS_SIGN_IDENTITY`）才能让授权跨版本
+    保留；只有本地开发构建才回退到 ad-hoc。
+    """
+    identity = os.environ.get(MAC_SIGN_IDENTITY_ENV, "").strip() or None
+    if shutil.which("codesign") is None:
+        if identity:
+            raise ReleaseError(
+                f"已设置 {MAC_SIGN_IDENTITY_ENV}={identity!r}，但找不到 codesign，"
+                "无法生成可保留 macOS 权限的安装包。"
+            )
+        warn("找不到 codesign；.app 将保持未签名，系统权限每次构建后都会失效。")
+        return
+
+    if identity is None:
+        sign = ["codesign", "--force", "--deep", "--sign", "-", str(app_bundle)]
+    else:
+        # 显式固定 identifier 和证书；--timestamp=none 让自签证书签名不必访问
+        # Apple 时间戳服务。证书本身（包括公钥）会随签名一起写入 .app。
+        sign = [
+            "codesign",
+            "--force",
+            "--deep",
+            "--sign",
+            identity,
+            "--identifier",
+            MAC_BUNDLE_ID,
+            "--timestamp=none",
+            str(app_bundle),
+        ]
+    signed = run_cmd(sign, capture=True, check=False, show=False)
+    if signed.returncode != 0:
+        detail = (signed.stderr or signed.stdout or "").strip()
+        if identity:
+            raise ReleaseError(
+                f"macOS 固定签名失败（{identity}）：{detail or f'exit {signed.returncode}'}。"
+                "请确认签名证书已导入且 codesign 能访问其私钥。"
+            )
+        warn(f"ad-hoc codesign 失败；.app 将保持未签名或旧签名：{short_error(detail, 240)}")
+        return
+
+    verified = run_cmd(
+        ["codesign", "--verify", "--deep", "--strict", "--verbose=2", str(app_bundle)],
+        capture=True,
+        check=False,
+        show=False,
+    )
+    if verified.returncode != 0:
+        detail = (verified.stderr or verified.stdout or "").strip()
+        if identity:
+            raise ReleaseError(
+                f"macOS 签名校验失败：{detail or f'exit {verified.returncode}'}"
+            )
+        warn(f"ad-hoc 签名校验失败：{short_error(detail, 240)}")
+
+    requirement = run_cmd(
+        ["codesign", "-d", "-r-", str(app_bundle)],
+        capture=True,
+        check=False,
+        show=False,
+    )
+    requirement_text = "\n".join(
+        part.strip()
+        for part in (requirement.stdout or "", requirement.stderr or "")
+        if part.strip()
+    )
+    if identity is None:
+        warn(
+            "macOS 使用 ad-hoc 签名：系统授权绑定本次构建的 cdhash，"
+            "每次构建/升级后都可能需要重新授权。发布构建请设置 "
+            f"{MAC_SIGN_IDENTITY_ENV}。"
+        )
+        return
+    if "certificate" not in requirement_text or "cdhash" in requirement_text:
+        raise ReleaseError(
+            "macOS 签名没有产生证书绑定的 designated requirement，"
+            "系统权限仍会随构建失效。\n"
+            f"identity={identity}\n{requirement_text or '（codesign 没有输出 requirement）'}"
+        )
+    info(f"macOS 固定签名身份：{identity}")
+    info(f"macOS designated requirement：{requirement_text}")
 
 
 def build_and_stage(version: str, dist_dir: Path, skip_tests: bool) -> list[Path]:
